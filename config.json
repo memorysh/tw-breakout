@@ -1,0 +1,17 @@
+{
+  "_說明": "掃描參數。比例用小數 (0.5 = 50%)，成交值單位為元。改完 commit 即可，下次排程生效。",
+  "min_price": 10,
+  "min_turnover": 50000000,
+  "min_adr": 3.5,
+  "prior_move": 0.5,
+  "prior_lookback": 63,
+  "base_min": 5,
+  "base_max": 40,
+  "max_depth": 0.25,
+  "contraction": 0.8,
+  "pivot_near": 0.05,
+  "vol_mult": 1.5,
+  "rs_top": 0.10,
+  "max_risk_vs_adr": 1.0,
+  "keep_history_days": 120
+}

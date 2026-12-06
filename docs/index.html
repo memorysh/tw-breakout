@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>台股突破型態掃描</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#f6f7f6;--card:#fff;--ink:#1f2422;--muted:#5d6562;--line:#dfe3e1;--accent:#2563d9;
+  --up:#d93838;--down:#22915a;--trig:#fdecec;--watch:#eef4ff}
+@media(prefers-color-scheme:dark){:root{--bg:#141716;--card:#1d2120;--ink:#e9eeeb;--muted:#a5ada9;--line:#353b38;
+  --accent:#74a7ff;--trig:#3a2222;--watch:#1f2b40}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif}
+header{padding:18px 20px 6px;display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+header .t{flex:1;min-width:240px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--muted);font-size:12.5px}
+main{padding:10px 20px 20px;max-width:1500px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bar label{font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
+select,input{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink)}
+input[type=number]{width:110px;text-align:right}
+button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:6px 12px;background:var(--card);color:var(--ink);cursor:pointer}
+.tab{border-radius:20px;padding:5px 12px;font-size:13px}
+.tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.grow{flex:1}
+#q{width:170px}
+.tablewrap{overflow:auto;max-height:52vh;border:1px solid var(--line);border-radius:8px;margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{position:sticky;top:0;background:var(--card);cursor:pointer;user-select:none;font-weight:600;z-index:1}
+th.sorted::after{content:" ▾"}th.sorted.asc::after{content:" ▴"}
+td.l,th.l{text-align:left}
+tbody tr{cursor:pointer}
+tr.TRIGGERED td:first-child{box-shadow:inset 3px 0 var(--up)}
+tr.WATCH td:first-child{box-shadow:inset 3px 0 var(--accent)}
+tr.sel{background:var(--watch)}
+.badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600}
+.badge.TRIGGERED{background:var(--trig);color:var(--up)}
+.badge.WATCH{background:var(--watch);color:var(--accent)}
+.bad{color:var(--up);font-weight:600}
+.empty{padding:36px;text-align:center;color:var(--muted)}
+#chartCard{display:none}
+#chartHead h2{font-size:16px;margin:0 0 4px}
+.kv{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.kv b{color:var(--ink);font-weight:600}
+#chart{height:420px;margin-top:10px}
+@media(max-width:700px){#chart{height:320px}header,main{padding-left:12px;padding-right:12px}}
+.legend{font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend span{margin-right:12px}
+details{font-size:12.5px;color:var(--muted)}
+details code{font-size:11.5px}
+.foot{color:var(--muted);font-size:11.5px;padding:0 20px 20px}
+</style>
+</head>
+<body>
+<header>
+  <div class="t">
+    <h1>台股突破型態掃描</h1>
+    <div class="sub">Qullamaggie 突破原則：大漲 → 高檔收斂盤整 → 放量突破。每個交易日 18:30 後自動更新。</div>
+  </div>
+  <label class="sub">日期 <select id="date"></select></label>
+</header>
+
+<main>
+  <div class="card">
+    <div class="bar">
+      <button class="tab on" data-f="ALL">全部 <span id="cAll">0</span></button>
+      <button class="tab" data-f="TRIGGERED">今日突破 <span id="cT">0</span></button>
+      <button class="tab" data-f="WATCH">觀察 <span id="cW">0</span></button>
+      <span class="grow"></span>
+      <input id="q" type="search" placeholder="代號 / 名稱 / 產業">
+      <button id="csv">匯出 CSV</button>
+    </div>
+    <div class="bar" style="margin-top:10px">
+      <label>帳戶資金 <input id="acct" type="number" step="100000" value="1000000"></label>
+      <label>每筆最大虧損 % <input id="risk" type="number" step="0.25" value="0.5" style="width:70px"></label>
+      <label><input id="okOnly" type="checkbox"> 只看停損 ≤ ADR</label>
+      <span class="grow"></span>
+      <span class="sub" id="meta"></span>
+    </div>
+    <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table>
+      <div class="empty" id="empty">載入中…</div></div>
+    <details style="margin-top:10px"><summary>本次掃描參數</summary><code id="params"></code></details>
+  </div>
+
+  <div class="card" id="chartCard">
+    <div id="chartHead"><h2 id="cTitle"></h2><div class="kv" id="cKv"></div></div>
+    <div id="chart"></div>
+    <div class="legend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span>
+      <span style="color:var(--accent)">┄ 盤整高點</span><span style="color:var(--up)">┄ 停損</span></div>
+  </div>
+</main>
+<div class="foot">僅為技術型態篩選工具，非投資建議。盤中突破請搭配券商到價提醒 / 觸價單；處置股、開盤鎖漲停者請自行排除。帳戶資金只存在這台裝置的瀏覽器裡。</div>
+
+<script>
+const COLS = [
+  ["status","狀態","l"],["code","代號","l"],["name","名稱","l"],["industry","產業","l"],
+  ["close","收盤"],["pivot","盤整高點"],["dist_to_pivot_%","距高點%"],["entry","進場"],["stop","停損"],
+  ["risk_%","停損%"],["lots","張數"],["ADR_%","ADR%"],["prior_gain_%","先前漲幅%"],["base_days","盤整天"],
+  ["base_depth_%","深度%"],["contraction","收斂比"],["vol_dryup","量縮比"],["vol_today_x","今日量倍"],
+  ["RS_pct","RS"],["turnover20_億","均成交值(億)"]
+];
+let rows = [], filter = "ALL", sortKey = null, sortAsc = true, selected = null, current = null, latestFile = null, isLatest = true;
+const $ = s => document.querySelector(s);
+const fmt = v => v === null || v === undefined ? "" : typeof v === "number" ? (Number.isInteger(v) ? v : v.toFixed(2)) : v;
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+
+// ---- 部位大小 (瀏覽器端計算) ----
+function sizeRows() {
+  const acct = +$("#acct").value || 0, risk = (+$("#risk").value || 0) / 100;
+  rows.forEach(r => {
+    const per = r.entry - r.stop;
+    let sh = per > 0 ? Math.floor(acct * risk / per) : 0;
+    sh = Math.min(sh, Math.floor(acct * 0.25 / r.entry));       // 單檔上限 25% 資金
+    r.lots = Math.round(sh / 10) / 100;                          // 張 (1張=1000股)
+  });
+}
+
+function head() {
+  $("#tbl thead").innerHTML = "<tr>" + COLS.map(([k, t, c]) =>
+    `<th data-k="${k}" class="${c||""} ${sortKey===k?"sorted"+(sortAsc?" asc":""):""}">${t}</th>`).join("") + "</tr>";
+  document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => {
+    const k = th.dataset.k; sortAsc = sortKey === k ? !sortAsc : true; sortKey = k; render();
+  });
+}
+
+function visible() {
+  const q = $("#q").value.trim().toLowerCase(), okOnly = $("#okOnly").checked;
+  let r = rows.filter(x => (filter === "ALL" || x.status === filter) && (!okOnly || x.risk_ok) &&
+    (!q || `${x.code} ${x.name} ${x.industry}`.toLowerCase().includes(q)));
+  if (sortKey) r.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); });
+  return r;
+}
+
+function render() {
+  sizeRows();
+  const r = visible();
+  head();
+  $("#tbl tbody").innerHTML = r.map(x => `<tr class="${x.status} ${x.code===selected?"sel":""}" data-code="${esc(x.code)}">` +
+    COLS.map(([k, , c]) => {
+      let v = esc(fmt(x[k]));
+      if (k === "status") v = `<span class="badge ${x.status}">${x.status === "TRIGGERED" ? "突破" : "觀察"}</span>`;
+      if (k === "risk_%" && x.risk_ok === false) v = `<span class="bad" title="停損距離大於 ADR">${v}</span>`;
+      return `<td class="${c||""}">${v}</td>`;
+    }).join("") + "</tr>").join("");
+  $("#empty").style.display = r.length ? "none" : "block";
+  $("#empty").textContent = rows.length ? "沒有符合篩選的結果" : "這天沒有符合條件的標的";
+  document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+  $("#cAll").textContent = rows.length;
+  $("#cT").textContent = rows.filter(x => x.status === "TRIGGERED").length;
+  $("#cW").textContent = rows.filter(x => x.status === "WATCH").length;
+}
+
+async function loadDay(file) {
+  isLatest = file === latestFile;
+  const j = await (await fetch("data/history/" + file, {cache: "no-cache"})).json();
+  current = j; rows = j.rows; selected = null;
+  $("#chartCard").style.display = "none";
+  $("#meta").textContent = `資料日 ${j.date}・產生於 ${j.generated_at}・掃描 ${j.valid} 檔`;
+  $("#params").textContent = JSON.stringify(j.params);
+  render();
+}
+
+async function init() {
+  ["acct", "risk"].forEach(id => { $("#" + id).value = store.get("bo_" + id, $("#" + id).value);
+    $("#" + id).oninput = () => { store.set("bo_" + id, $("#" + id).value); render(); }; });
+  try {
+    const idx = await (await fetch("data/index.json", {cache: "no-cache"})).json();
+    if (!idx.length) throw 0;
+    $("#date").innerHTML = idx.map((d, i) => `<option value="${d.file}">${d.date}${i === 0 ? "（最新）" : ""}　突破${d.triggered}／觀察${d.watch}</option>`).join("");
+    $("#date").onchange = () => loadDay($("#date").value);
+    latestFile = idx[0].file;
+    await loadDay(idx[0].file);
+  } catch {
+    $("#empty").textContent = "還沒有掃描結果：到 GitHub 的 Actions 頁面手動執行一次「Daily breakout scan」。";
+  }
+}
+
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.remove("on"));
+  b.classList.add("on"); filter = b.dataset.f; render();
+});
+$("#q").oninput = render;
+$("#okOnly").onchange = render;
+$("#csv").onclick = () => {
+  const r = visible(), keys = COLS.map(c => c[0]);
+  const csv = "﻿" + [COLS.map(c => c[1]).join(","), ...r.map(x => keys.map(k => `"${String(x[k] ?? "").replace(/"/g, '""')}"`).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = `breakout_${current?.date || "data"}.csv`; a.click();
+};
+
+// ---- K 線圖 ----
+let chart, candle, volS, maS = {}, priceLines = [];
+function initChart() {
+  const css = getComputedStyle(document.documentElement);
+  const ink = css.getPropertyValue("--muted").trim(), line = css.getPropertyValue("--line").trim();
+  chart = LightweightCharts.createChart($("#chart"), {
+    autoSize: true,
+    layout: {background: {color: "transparent"}, textColor: ink, fontFamily: "inherit"},
+    grid: {vertLines: {color: line}, horzLines: {color: line}},
+    rightPriceScale: {borderColor: line}, timeScale: {borderColor: line}, crosshair: {mode: 0},
+  });
+  candle = chart.addCandlestickSeries({upColor: "#d93838", downColor: "#22915a", borderVisible: false,
+    wickUpColor: "#d93838", wickDownColor: "#22915a"});
+  volS = chart.addHistogramSeries({priceScaleId: "vol", priceFormat: {type: "volume"}});
+  chart.priceScale("vol").applyOptions({scaleMargins: {top: .8, bottom: 0}});
+  candle.priceScale().applyOptions({scaleMargins: {top: .05, bottom: .25}});
+  for (const [k, c] of [["ma10", "#f0a020"], ["ma20", "#7b61ff"], ["ma50", "#999"]])
+    maS[k] = chart.addLineSeries({color: c, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false});
+}
+
+async function showChart(code) {
+  selected = code; render();
+  const i = rows.find(r => r.code === code);
+  const resp = isLatest ? await fetch(`data/charts/${code}.json`, {cache: "no-cache"}) : {ok: false};
+  $("#chartCard").style.display = "block";
+  $("#cTitle").textContent = `${i.code} ${i.name}　${i.industry || ""}`;
+  $("#cKv").innerHTML = [
+    ["狀態", i.status === "TRIGGERED" ? "突破" : "觀察"], ["進場", i.entry], ["停損", `${i.stop}（${fmt(i["risk_%"])}%）`],
+    ["張數", i.lots], ["先前漲幅", i["prior_gain_%"] + "%"], ["盤整", `${i.base_days}天 / 深 ${i["base_depth_%"]}%`],
+    ["收斂比", i.contraction], ["低點墊高", i.higher_lows ? "是" : "否"]
+  ].map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("") +
+    ` <a href="https://tw.tradingview.com/chart/?symbol=${i.code}" target="_blank" rel="noopener">TradingView ↗</a>`;
+  if (!resp.ok) { $("#chart").innerHTML = '<div class="empty">歷史日期只保留表格，K 線圖只有最新一天。</div>'; chart = null; maS = {}; return; }
+  const j = await resp.json();
+  if (!chart) { $("#chart").innerHTML = ""; initChart(); }
+  candle.setData(j.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
+  volS.setData(j.bars.map(([time, o, h, l, c, v]) => ({time, value: v, color: c >= o ? "#e0525255" : "#2e9e5b55"})));
+  for (const k in maS) maS[k].setData(j.ma[k].map(([time, value]) => ({time, value})));
+  priceLines.forEach(p => candle.removePriceLine(p));
+  priceLines = [
+    candle.createPriceLine({price: i.pivot, color: "#2563d9", lineStyle: 2, lineWidth: 1, title: "盤整高點"}),
+    candle.createPriceLine({price: i.stop, color: "#d93838", lineStyle: 2, lineWidth: 1, title: "停損"}),
+  ];
+  chart.timeScale().fitContent();
+  $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
+head(); init();
+</script>
+</body>
+</html>
