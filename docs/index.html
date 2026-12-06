@@ -84,6 +84,7 @@ details code{font-size:11.5px}
     </div>
     <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table>
       <div class="empty" id="empty">載入中…</div></div>
+    <div id="funnel" class="sub" style="margin-top:10px"></div>
     <details style="margin-top:10px"><summary>本次掃描參數</summary><code id="params"></code></details>
   </div>
 
@@ -166,6 +167,12 @@ async function loadDay(file) {
   $("#chartCard").style.display = "none";
   $("#meta").textContent = `資料日 ${j.date}・產生於 ${j.generated_at}・掃描 ${j.valid} 檔`;
   $("#params").textContent = JSON.stringify(j.params);
+  if (j.funnel) {
+    let left = j.valid;
+    $("#funnel").innerHTML = "<b>篩選漏斗</b>　有效 " + j.valid + " 檔" + j.funnel.map(f => {
+      left -= f.dropped; return ` → ${esc(f.stage)} −${f.dropped}（剩 ${left}）`;
+    }).join("");
+  } else $("#funnel").textContent = "";
   render();
 }
 
