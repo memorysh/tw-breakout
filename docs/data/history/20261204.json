@@ -1,0 +1,1 @@
+{"date":"2026-12-04","generated_at":"2026-12-07 00:40","universe":2154,"valid":1965,"params":{"min_price":10.0,"min_turnover":50000000.0,"min_adr":3.5,"prior_move":0.5,"prior_lookback":63,"base_min":5,"base_max":40,"max_depth":0.25,"contraction":0.8,"pivot_near":0.05,"vol_mult":1.5,"rs_top":0.1,"max_risk_vs_adr":1.0},"rows":[]}
