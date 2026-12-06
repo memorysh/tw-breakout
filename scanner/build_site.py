@@ -80,7 +80,12 @@ def main() -> int:
         print(f"最新K棒是 {last_bar}，今天 {now.date()} 非交易日或資料未更新，略過。", flush=True)
         return 0
 
-    res = bs.scan(uni, data, p, account=1e9, risk=0.01)   # 張數改在網頁端依個人資金計算
+    diag: dict = {}
+    res = bs.scan(uni, data, p, account=1e9, risk=0.01, diag=diag)   # 張數改在網頁端依個人資金計算
+    order = ["資料不足", "股價太低", "成交值不足", "ADR不足", "盤整天數不足", "盤整太深", "先前漲幅不足",
+             "均線不符", "未突破/未接近高點或未收斂", "RS不足"]
+    funnel = [{"stage": k, "dropped": diag.get(k, 0)} for k in order]
+    print("篩選漏斗:", ", ".join(f"{f['stage']} -{f['dropped']}" for f in funnel), flush=True)
     res = res.drop(columns=[c for c in ("張", "shares") if c in res.columns], errors="ignore")
     rows = [] if res.empty else res.astype(object).where(res.notna(), None).to_dict("records")
 
@@ -90,6 +95,7 @@ def main() -> int:
         "generated_at": now.strftime("%Y-%m-%d %H:%M"),
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
+        "funnel": funnel,
         "rows": rows,
     }
     write_json(os.path.join(DATA, "history", f"{day}.json"), payload)

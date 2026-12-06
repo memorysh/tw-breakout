@@ -143,21 +143,26 @@ def adr_pct(df: pd.DataFrame) -> float:
     return float(((df["High"] / df["Low"]).mean() - 1) * 100)
 
 
-def analyze(df: pd.DataFrame, p: Params) -> dict | None:
-    """回傳分析結果 dict；不符合基本條件回傳 None"""
-    if len(df) < 130:
+def analyze(df: pd.DataFrame, p: Params, diag: dict | None = None) -> dict | None:
+    """回傳分析結果 dict；不符合基本條件回傳 None。diag 會記錄被哪一關刷掉"""
+    def fail(stage: str):
+        if diag is not None:
+            diag[stage] = diag.get(stage, 0) + 1
         return None
+
+    if len(df) < 130:
+        return fail("資料不足")
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
     close = float(c.iloc[-1])
     if close < p.min_price:
-        return None
+        return fail("股價太低")
 
     turnover20 = float((c * v).iloc[-20:].mean())
     if turnover20 < p.min_turnover:
-        return None
+        return fail("成交值不足")
     adr20 = adr_pct(df.iloc[-20:])
     if adr20 < p.min_adr:
-        return None
+        return fail("ADR不足")
 
     ma10 = c.rolling(10).mean()
     ma20 = c.rolling(20).mean()
@@ -171,12 +176,12 @@ def analyze(df: pd.DataFrame, p: Params) -> dict | None:
     base = window.iloc[hi_pos:]
     base_len = len(base)
     if base_len < p.base_min:
-        return None
+        return fail("盤整天數不足")
     pivot = float(base["High"].max())
     base_low = float(base["Low"].min())
     depth = (pivot - base_low) / pivot
     if depth > p.max_depth:
-        return None
+        return fail("盤整太深")
 
     # --- 先前漲幅: 盤整高點前 prior_lookback 天的最低點 → 盤整高點 ---
     hi_idx = len(hist) - len(window) + hi_pos
@@ -184,7 +189,7 @@ def analyze(df: pd.DataFrame, p: Params) -> dict | None:
     prior_low = float(pre["Low"].min())
     prior_gain = pivot / prior_low - 1
     if prior_gain < p.prior_move:
-        return None
+        return fail("先前漲幅不足")
 
     # --- 波動收斂 ---
     recent_adr = adr_pct(hist.iloc[-5:])
@@ -200,7 +205,7 @@ def analyze(df: pd.DataFrame, p: Params) -> dict | None:
     # --- 均線 ---
     ma_ok = close > ma20.iloc[-1] and ma10.iloc[-1] >= ma20.iloc[-1]
     if not ma_ok:
-        return None
+        return fail("均線不符")
 
     vol_dryup = float(v.iloc[-6:-1].mean()) / vol50 if vol50 else np.nan
     vol_today = float(v.iloc[-1]) / vol50 if vol50 else np.nan
@@ -216,7 +221,7 @@ def analyze(df: pd.DataFrame, p: Params) -> dict | None:
         entry = pivot * 1.001                       # 突破 pivot 一檔進場
         stop = float(l.iloc[-3:].min())             # 近3日低點
     else:
-        return None
+        return fail("未突破/未接近高點或未收斂")
 
     risk_pct = (entry - stop) / entry * 100
     return {
@@ -261,17 +266,19 @@ def rs_table(data: dict[str, pd.DataFrame]) -> pd.DataFrame:
 # 4. 主流程
 # ----------------------------------------------------------------------------
 def scan(universe: pd.DataFrame, data: dict[str, pd.DataFrame], p: Params,
-         account: float, risk: float) -> pd.DataFrame:
+         account: float, risk: float, diag: dict | None = None) -> pd.DataFrame:
     rs = rs_table(data)
     info = universe.set_index("code")
     results = []
     for code, df in data.items():
-        r = analyze(df, p)
+        r = analyze(df, p, diag)
         if r is None:
             continue
         if code in rs.index:
             best_rs = float(rs.loc[code].max())
             if best_rs < 1 - p.rs_top:
+                if diag is not None:
+                    diag["RS不足"] = diag.get("RS不足", 0) + 1
                 continue
             r["RS_pct"] = round(best_rs * 100, 1)
         r["code"] = code
