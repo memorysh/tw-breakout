@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>台股起漲／起跌掃描</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#f6f7f6;--card:#fff;--ink:#1f2422;--muted:#5d6562;--line:#dfe3e1;--accent:#2563d9;
+  --up:#d93838;--down:#22915a;--trig:#fdecec;--watch:#eef4ff}
+@media(prefers-color-scheme:dark){:root{--bg:#141716;--card:#1d2120;--ink:#e9eeeb;--muted:#a5ada9;--line:#353b38;
+  --accent:#74a7ff;--trig:#3a2222;--watch:#1f2b40}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif}
+header{padding:18px 20px 6px;display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+header .t{flex:1;min-width:240px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--muted);font-size:12.5px}
+main{padding:10px 20px 20px;max-width:1500px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bar label{font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
+select,input{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink)}
+input[type=number]{width:110px;text-align:right}
+button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:6px 12px;background:var(--card);color:var(--ink);cursor:pointer}
+.tab{border-radius:20px;padding:5px 12px;font-size:13px}
+.tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.grow{flex:1}
+#q{width:170px}
+.tablewrap{overflow:auto;max-height:52vh;border:1px solid var(--line);border-radius:8px;margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{position:sticky;top:0;background:var(--card);cursor:pointer;user-select:none;font-weight:600;z-index:1}
+th.sorted::after{content:" ▾"}th.sorted.asc::after{content:" ▴"}
+td.l,th.l{text-align:left}
+tbody tr{cursor:pointer}
+tr.TRIGGERED td:first-child{box-shadow:inset 3px 0 var(--up)}
+tr.WATCH td:first-child{box-shadow:inset 3px 0 var(--accent)}
+tr.sel{background:var(--watch)}
+.badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600}
+.badge.TRIGGERED{background:var(--trig);color:var(--up)}
+.badge.WATCH{background:var(--watch);color:var(--accent)}
+.badge.NEAR{background:var(--line);color:var(--ink)}
+#nearBody tr{cursor:pointer}
+.bad{color:var(--up);font-weight:600}
+.empty{padding:36px;text-align:center;color:var(--muted)}
+#chartCard{display:none}
+#chartHead h2{font-size:16px;margin:0 0 4px}
+.kv{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.kv b{color:var(--ink);font-weight:600}
+#chart{height:420px;margin-top:10px}
+@media(max-width:700px){#chart{height:320px}header,main{padding-left:12px;padding-right:12px}}
+.legend{font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend span{margin-right:12px}
+details{font-size:12.5px;color:var(--muted)}
+details code{font-size:11.5px}
+.foot{color:var(--muted);font-size:11.5px;padding:0 20px 20px}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px 14px;margin-top:10px}
+.pgrid label{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;color:var(--ink)}
+.pgrid label small{color:var(--muted);font-size:11px;display:block}
+.pgrid input{width:84px;text-align:right}
+.pgrid input.changed{border-color:var(--accent);background:var(--watch)}
+#funnel b{color:var(--ink)}
+.btnlink{font-size:13px;border:1px solid var(--line);border-radius:7px;padding:6px 12px;background:var(--card);color:var(--ink);text-decoration:none;white-space:nowrap}
+.btnlink:hover{border-color:var(--accent);color:var(--accent)}
+.fstep{white-space:nowrap}
+.fstep.big{color:var(--up);font-weight:600}
+.stratbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
+.stratbar .grp{font-size:12px;color:var(--muted);margin:0 2px 0 6px;font-weight:600}
+.stratbar .grp:first-child{margin-left:0}
+.sbtn{border-radius:20px;padding:4px 11px;font-size:12.5px}
+.sbtn.up.on{background:var(--up);border-color:var(--up);color:#fff}
+.sbtn.down.on{background:var(--down);border-color:var(--down);color:#fff}
+#sdesc{margin:2px 0 10px}
+.badge.UP{background:var(--trig);color:var(--up)}
+.badge.DOWN{background:rgba(34,145,90,.14);color:var(--down)}
+tr.UP td:first-child{box-shadow:inset 3px 0 var(--up)}
+tr.DOWN td:first-child{box-shadow:inset 3px 0 var(--down)}
+.pos{color:var(--up)}.neg{color:var(--down)}
+.warn{color:var(--up);font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <div class="t">
+    <h1>台股起漲／起跌掃描</h1>
+    <div class="sub">卡馬吉突破與 10 種起漲／起跌選股法。每個交易日 18:30 後自動更新，改條件即時重新篩選。</div>
+  </div>
+  <label class="sub">日期 <select id="date"></select></label>
+  <a id="rerun" class="btnlink" target="_blank" rel="noopener" title="開啟 GitHub Actions，按 Run workflow 重新掃描">重新掃描 ↗</a>
+</header>
+
+<main>
+  <div class="card">
+    <div class="stratbar" id="stratbar"></div>
+    <div class="sub" id="sdesc"></div>
+    <div class="bar">
+      <span id="tabs" class="bar"></span>
+      <span class="grow"></span>
+      <input id="q" type="search" placeholder="代號 / 名稱 / 產業">
+      <button id="csv">匯出 CSV</button>
+    </div>
+    <div class="bar" style="margin-top:10px">
+      <label>帳戶資金 <input id="acct" type="number" step="100000" value="1000000"></label>
+      <label>每筆最大虧損 % <input id="risk" type="number" step="0.25" value="0.5" style="width:70px"></label>
+      <label><input id="okOnly" type="checkbox"> 只看停損 ≤ ADR</label>
+      <span class="grow"></span>
+      <span class="sub" id="meta"></span>
+    </div>
+    <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table>
+      <div class="empty" id="empty">載入中…</div></div>
+    <div id="funnel" class="sub" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card" id="pcard">
+    <details id="pbox" open>
+      <summary><b>篩選條件</b>　<span class="sub" id="pname"></span>　<span class="sub">改數字會立即重新篩選；每個策略的設定分開存在這台裝置</span></summary>
+      <div class="pgrid" id="pgrid"></div>
+      <div class="bar" style="margin-top:10px">
+        <button id="preset">重設為預設</button>
+        <span class="sub" id="pfixed"></span>
+      </div>
+    </details>
+  </div>
+
+  <div class="card" id="nearCard" style="display:none">
+    <details id="nearBox">
+      <summary><b>最接近條件</b>　<span class="sub" id="nearSum"></span>　<span class="sub">差距 = 離門檻還差多少（相對門檻的比例），越小越接近</span></summary>
+      <div class="tablewrap" style="max-height:40vh"><table>
+        <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">產業</th><th class="l">卡在</th><th>實際</th><th>門檻</th><th>差距</th>
+          <th>收盤</th><th>漲跌%</th><th>今日量倍</th><th>RS</th></tr></thead>
+        <tbody id="nearBody"></tbody></table></div>
+    </details>
+  </div>
+
+  <div class="card" id="chartCard">
+    <div id="chartHead"><h2 id="cTitle"></h2><div class="kv" id="cKv"></div></div>
+    <div id="chart"></div>
+    <div class="legend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span>
+      <span id="lineLegend"></span></div>
+  </div>
+</main>
+<div class="foot">僅為技術型態篩選工具，非投資建議。台股放空有融券與平盤下限制，「起跌」清單主要用於持股出場、避開地雷。盤中突破請搭配券商到價提醒 / 觸價單；處置股、開盤鎖漲停者請自行排除。帳戶資金只存在這台裝置的瀏覽器裡。</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+
+// ======================================================================
+// 顯示格式
+// ======================================================================
+const fv = (v, u) => {
+  if (v === null || v === undefined || (typeof v === "number" && !isFinite(v))) return "—";
+  switch (u) {
+    case "%": return (v * 100).toFixed(1) + "%";        // 比率 → 百分比
+    case "%r": return (+v).toFixed(2) + "%";            // 已是百分比 (ADR、營收)
+    case "x": return (+v).toFixed(2) + " 倍";
+    case "d": return v + " 天";
+    case "元": return v + " 元";
+    case "萬": return Math.round(v / 1e4).toLocaleString() + " 萬";
+    case "張": return Math.round(v).toLocaleString() + " 張";
+    case "rs": return "前 " + ((1 - v) * 100).toFixed(1) + "%";
+    default: return typeof v === "number" ? (+v).toFixed(2) : String(v);
+  }
+};
+const cell = (v, f) => {
+  if (v === null || v === undefined) return "";
+  if (f === "bool") return v ? "✓" : "";
+  if (typeof v !== "number") return esc(v);
+  if (f === "pct") return `<span class="${v > 0 ? "pos" : v < 0 ? "neg" : ""}">${(v * 100).toFixed(1)}</span>`;
+  if (f === "pct0") return (v * 100).toFixed(1);
+  if (f === "int") return Math.round(v).toLocaleString();
+  if (f === "signed") return `<span class="${v > 0 ? "pos" : v < 0 ? "neg" : ""}">${v > 0 ? "+" : ""}${v}</span>`;
+  return Number.isInteger(v) ? v : v.toFixed(2);
+};
+
+// ======================================================================
+// 條件檢查: 每個策略回傳一串檢查，全部 ok 才入選；只有一關沒過就列入「最接近條件」
+// ======================================================================
+const gapOf = (d, thr) => Math.max(0, d) / (Math.abs(thr) || 1);
+const C = {
+  ge: (stage, v, thr, u) => ({stage, ok: v != null && v >= thr, gap: v == null ? 9 : gapOf(thr - v, thr), actual: fv(v, u), need: "≥ " + fv(thr, u)}),
+  le: (stage, v, thr, u) => ({stage, ok: v != null && v <= thr, gap: v == null ? 9 : gapOf(v - thr, thr), actual: fv(v, u), need: "≤ " + fv(thr, u)}),
+  is: (stage, b, need = "是") => ({stage, ok: !!b, gap: b == null ? 9 : 0.5, actual: b == null ? "—" : b ? "是" : "否", need}),
+  rs: (stage, v, top) => ({stage, ok: v != null && v >= 1 - top, gap: v == null ? 9 : gapOf(1 - top - v, 1 - top), actual: fv(v, "rs"), need: "前 " + (top * 100).toFixed(0) + "%"}),
+  hard: c => ({...c, hard: true}),
+};
+const liq = (m, P) => [
+  C.hard(C.ge("股價太低", m.close, P.min_price, "元")),
+  C.hard(C.ge("成交值不足", m.turnover20, P.min_turnover, "萬")),
+];
+// 參數: [key, 標籤, 說明, 顯示倍率, 預設值]  (顯示值 = 實際值 × 倍率)
+const P_PRICE = ["min_price", "股價 ≥", "元", 1, 10];
+const P_TURN = ["min_turnover", "20日均成交值 ≥", "萬元", 1e-4, 5e7];
+const P_RS = d => ["rs_top", "RS 前 %", "1M/3M/6M 任一", 100, d];
+
+// 共用的進場 / 停損
+const planLong = m => [m.close, m.low3];                     // 停損: 近 3 日低點
+const planShort = m => [m.close, m.high_today];
+const qmPlan = (m, st) => (st === "TRIGGERED" || m.close > m.pivot) ? [m.close, m.low_today] : [m.pivot * 1.001, m.low3];
+
+// 卡馬吉 / Minervini 共用: 突破或接近高點且收斂
+function pivotCheck(m, P) {
+  const trig = m.close > m.pivot && (m.vol_x || 0) >= P.vol_mult;
+  const watch = m.dist >= 0 && m.dist <= P.pivot_near && m.contraction <= P.contraction;
+  const c = {stage: "未突破/未接近高點或未收斂", ok: trig || watch};
+  if (c.ok) return c;
+  if (m.close > m.pivot) return {...c, label: "突破量不足", gap: gapOf(P.vol_mult - (m.vol_x || 0), P.vol_mult), actual: fv(m.vol_x, "x"), need: "≥ " + fv(P.vol_mult, "x")};
+  const far = m.dist > P.pivot_near, loose = m.contraction > P.contraction;
+  if (far && loose) return {...c, label: "離高點遠且未收斂", gap: 1 + gapOf(m.dist - P.pivot_near, P.pivot_near), actual: fv(m.dist, "%") + "／" + fv(m.contraction), need: "≤ " + fv(P.pivot_near, "%") + "／≤ " + P.contraction};
+  if (far) return {...c, label: "離高點太遠", gap: gapOf(m.dist - P.pivot_near, P.pivot_near), actual: fv(m.dist, "%"), need: "≤ " + fv(P.pivot_near, "%")};
+  return {...c, label: "未收斂", gap: gapOf(m.contraction - P.contraction, P.contraction), actual: fv(m.contraction), need: "≤ " + P.contraction};
+}
+const pivotStatus = (m, P) => m.close > m.pivot && (m.vol_x || 0) >= P.vol_mult ? "TRIGGERED" : "WATCH";
+
+// ======================================================================
+// 策略定義
+// ======================================================================
+const STRATS = [
+  {
+    id: "qm", name: "卡馬吉突破", dir: "up", fromConfig: true,
+    desc: "大漲後在高檔窄幅整理，放量突破盤整高點進場，停損放當日低點（Qullamaggie）。",
+    params: [["prior_move", "先前漲幅 ≥ %", "盤整前 3 個月內", 100, 0.5], P_RS(0.1), ["base_min", "盤整天數 ≥", "天", 1, 5],
+      ["max_depth", "回檔深度 ≤ %", "盤整區高低差", 100, 0.25], ["contraction", "收斂比 ≤", "近5日振幅/盤整前段", 1, 0.8],
+      P_PRICE, P_TURN, ["min_adr", "ADR ≥ %", "20日平均振幅", 1, 3.5], ["pivot_near", "距高點 ≤ %", "列入觀察", 100, 0.05],
+      ["vol_mult", "突破量 ≥ 倍", "50日均量", 1, 1.5], ["max_risk_vs_adr", "停損 ≤ ADR 倍", "超過標紅", 1, 1]],
+    checks: (m, P) => [...liq(m, P), C.ge("ADR不足", m.adr, P.min_adr, "%r"), C.ge("盤整天數不足", m.base_days, P.base_min, "d"),
+      C.le("盤整太深", m.depth, P.max_depth, "%"), C.ge("先前漲幅不足", m.prior_gain, P.prior_move, "%"),
+      C.is("均線不符", m.ma_ok, "沿均線上漲"), pivotCheck(m, P), C.rs("RS不足", m.rs, P.rs_top)],
+    status: pivotStatus, plan: qmPlan,
+    cols: [["pivot", "盤整高點"], ["dist", "距高點%", m => m.dist, "pct0"], ["adr", "ADR%"], ["prior_gain", "先前漲幅%", m => m.prior_gain, "pct0"],
+      ["base_days", "盤整天"], ["depth", "深度%", m => m.depth, "pct0"], ["contraction", "收斂比"], ["vol_dryup", "量縮比"], ["vol_x", "今日量倍"]],
+    lines: m => [["盤整高點", m.pivot, "#2563d9"]],
+    statuses: {TRIGGERED: "今日突破", WATCH: "觀察"},
+  },
+  {
+    id: "minervini", name: "Minervini 趨勢樣板", dir: "up",
+    desc: "長線多頭排列（50>150>200 日均線、200 日線上揚）、離 52 週高點不遠，再找收斂後突破（VCP）。",
+    params: [["from_low", "離 52 週低點 ≥ %", "", 100, 0.3], ["from_high", "距 52 週高點 ≤ %", "", 100, 0.25],
+      ["ma200_slope", "200日線 1個月漲幅 ≥ %", "0 = 只要上揚", 100, 0], P_RS(0.3),
+      ["contraction", "收斂比 ≤", "近5日振幅/盤整前段", 1, 0.8], ["pivot_near", "距高點 ≤ %", "列入觀察", 100, 0.05],
+      ["vol_mult", "突破量 ≥ 倍", "50日均量", 1, 1.5], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("收盤低於150/200日線", Math.min(m.d_ma150 ?? -1, m.d_ma200 ?? -1), 0, "%"),
+      C.is("150日線未高於200日線", m.ma150_gt_200), C.ge("200日線未上揚", m.ma200_slope, P.ma200_slope, "%"),
+      C.is("50日線未高於150日線", m.ma50_gt_150), C.ge("收盤低於50日線", m.d_ma50, 0, "%"),
+      C.ge("離52週低點太近", m.from_52w_low, P.from_low, "%"), C.ge("離52週高點太遠", m.from_52w_high, -P.from_high, "%"),
+      C.rs("RS不足", m.rs, P.rs_top), pivotCheck(m, P)],
+    status: pivotStatus, plan: qmPlan,
+    cols: [["from_52w_low", "離52週低%", m => m.from_52w_low, "pct0"], ["from_52w_high", "距52週高%", m => m.from_52w_high, "pct0"],
+      ["d_ma50", "離50日線%", m => m.d_ma50, "pct"], ["ma200_slope", "200日線月漲%", m => m.ma200_slope, "pct"],
+      ["pivot", "盤整高點"], ["dist", "距高點%", m => m.dist, "pct0"], ["contraction", "收斂比"], ["vol_x", "今日量倍"]],
+    lines: m => [["盤整高點", m.pivot, "#2563d9"]],
+    statuses: {TRIGGERED: "突破", WATCH: "收斂中"},
+  },
+  {
+    id: "wein_up", name: "Weinstein 起漲", dir: "up",
+    desc: "第 1→2 階段：長期盤整後，150 日線（≈30 週線）由平轉升，股價放量突破 100 日盤整區上緣。",
+    params: [["max_ext", "突破幅度 ≤ %", "剛突破，未追高", 100, 0.1], ["max_base", "盤整區深度 ≤ %", "100日高低差", 100, 0.45],
+      ["min_slope", "150日線近20天 ≥ %", "轉為上揚", 100, 0], ["prev_flat", "之前20天 ≤ %", "原本走平或下彎", 100, 0.03],
+      ["vol_mult", "量 ≥ 倍", "50日均量", 1, 2], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("未突破盤整上緣", m.d_rng100_hi, 0, "%"), C.le("已漲離突破點太遠", m.d_rng100_hi, P.max_ext, "%"),
+      C.le("盤整區太深", m.rng100_depth, P.max_base, "%"), C.ge("150日線未上揚", m.ma150_slope, P.min_slope, "%"),
+      C.le("150日線早已上揚", m.ma150_slope_prev, P.prev_flat, "%"), C.ge("量不足", m.vol_x50, P.vol_mult, "x")],
+    status: () => "UP", plan: m => [m.close, Math.min(m.low_today, m.rng100_hi ?? m.low_today)],
+    cols: [["d_rng100_hi", "突破上緣%", m => m.d_rng100_hi, "pct"], ["rng100_hi", "盤整上緣"], ["rng100_depth", "盤整深度%", m => m.rng100_depth, "pct0"],
+      ["ma150_slope", "150日線近20天%", m => m.ma150_slope, "pct"], ["ma150_slope_prev", "之前20天%", m => m.ma150_slope_prev, "pct"], ["vol_x50", "量倍(50日)"]],
+    lines: m => [["盤整上緣", m.rng100_hi, "#2563d9"]],
+    statuses: {UP: "起漲"},
+  },
+  {
+    id: "pocket", name: "O'Neil 口袋支點", dir: "up",
+    desc: "股價在 10 或 50 日線附近，今天上漲且量大於前 10 天任一下跌日的量，比突破早一步進場。",
+    params: [["pp", "量 ÷ 前10天最大下跌量 ≥", "倍", 1, 1], ["ma_near", "離10或50日線 ≤ %", "", 100, 0.03],
+      ["min_chg", "今日漲幅 ≥ %", "", 100, 0.005], P_RS(0.5), P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("今天沒漲", m.chg, P.min_chg, "%"), C.ge("量不夠大", m.pp_vol_ratio, P.pp, "x"),
+      C.le("離均線太遠", Math.min(Math.abs(m.d_ma10 ?? 9), Math.abs(m.d_ma50 ?? 9)), P.ma_near, "%"),
+      C.ge("收盤低於50日線", m.d_ma50, 0, "%"), C.rs("RS不足", m.rs, P.rs_top)],
+    status: () => "UP", plan: planLong,
+    cols: [["chg", "漲跌%", m => m.chg, "pct"], ["pp_vol_ratio", "量/最大下跌量"], ["d_ma10", "離10日線%", m => m.d_ma10, "pct"],
+      ["d_ma50", "離50日線%", m => m.d_ma50, "pct"], ["vol_x20", "量倍(20日)"]],
+    lines: () => [], statuses: {UP: "口袋支點"},
+  },
+  {
+    id: "burst", name: "Stockbee 動能爆發", dir: "up",
+    desc: "前幾天窄幅整理（NR7 或振幅很小），今天大漲 4% 以上且量增，抓 3–5 天的短線爆發。",
+    params: [["min_chg", "今日漲幅 ≥ %", "", 100, 0.04], ["max_range", "前5天平均振幅 ≤ %", "或昨天是 NR7", 100, 0.035],
+      ["vol_mult", "量 ≥ 倍", "20日均量", 1, 1.2], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("漲幅不足", m.chg, P.min_chg, "%"), C.is("量沒有比昨天大", m.vol_up),
+      C.ge("量不足", m.vol_x20, P.vol_mult, "x"),
+      m.nr7_prev ? {stage: "前幾天不夠窄", ok: true} : C.le("前幾天不夠窄", m.range5_prev, P.max_range, "%")],
+    status: () => "UP", plan: planLong,
+    cols: [["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"], ["nr7_prev", "昨日NR7", m => m.nr7_prev, "bool"],
+      ["range5_prev", "前5天振幅%", m => m.range5_prev, "pct0"], ["d_ma50", "離50日線%", m => m.d_ma50, "pct"]],
+    lines: () => [], statuses: {UP: "爆發"},
+  },
+  {
+    id: "squeeze", name: "TTM Squeeze 擠壓釋放", dir: "up",
+    desc: "布林通道縮進肯特納通道內（波動壓縮）一段時間後，今天釋放且動能向上。",
+    params: [["min_days", "前10天擠壓 ≥", "天", 1, 5], ["min_mom", "動能 ≥ %", "收盤相對中軸", 100, 0], ["min_chg", "今日漲幅 ≥ %", "", 100, 0], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("先前擠壓不夠久", m.sq_days, P.min_days, "d"), C.is("今天仍在擠壓", m.sq_now === false, "已釋放"),
+      C.ge("動能未向上", m.sq_mom, P.min_mom, "%"), C.ge("今天沒漲", m.chg, P.min_chg, "%")],
+    status: () => "UP", plan: planLong,
+    cols: [["sq_days", "擠壓天數"], ["sq_mom", "動能%", m => m.sq_mom, "pct"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"]],
+    lines: () => [], statuses: {UP: "擠壓釋放"},
+  },
+  {
+    id: "maconv", name: "均線糾結突破", dir: "up",
+    desc: "5/10/20/60 日線糾結在一起（差距很小），今天爆量長紅站上所有均線，抓長期打底後第一波。",
+    params: [["max_spread", "均線差距 ≤ %", "昨日 5/10/20/60", 100, 0.03], ["min_body", "紅K實體 ≥ %", "收/開", 100, 0.03],
+      ["vol_mult", "量 ≥ 倍", "20日均量", 1, 2], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.le("均線未糾結", m.ma_spread_prev, P.max_spread, "%"), C.is("未站上所有均線", m.above_all_ma),
+      C.ge("不是長紅", m.body, P.min_body, "%"), C.ge("量不足", m.vol_x20, P.vol_mult, "x")],
+    status: () => "UP", plan: planLong,
+    cols: [["ma_spread_prev", "均線差距%", m => m.ma_spread_prev, "pct0"], ["body", "實體%", m => m.body, "pct"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"]],
+    lines: () => [], statuses: {UP: "糾結突破"},
+  },
+  {
+    id: "chips", name: "籌碼面：投信連買＋營收", dir: "up", needs: "chips",
+    desc: "投信連續買超、外資沒在賣、月營收年增，股價站上 20 日線。籌碼資料來自證交所／櫃買中心。",
+    params: [["min_streak", "投信連買 ≥", "天", 1, 3], ["min_pct", "投信5日買超 ≥ %", "佔20日均量", 100, 0.03],
+      ["min_foreign", "外資今日 ≥", "張（負數=容許賣）", 1, 0], ["min_yoy", "營收年增 ≥ %", "≤ -100 不看營收", 1, 10], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("投信連買天數不足", m.trust_streak, P.min_streak, "d"), C.ge("投信買超量太小", m.trust5_pct, P.min_pct, "%"),
+      C.ge("外資在賣", m.foreign_lots, P.min_foreign, "張"),
+      P.min_yoy <= -100 ? {stage: "營收年增不足", ok: true} : C.ge("營收年增不足", m.rev_yoy, P.min_yoy, "%r"),
+      C.ge("收盤低於20日線", m.d_ma20, 0, "%")],
+    status: () => "UP", plan: planLong,
+    cols: [["trust_streak", "投信連買", m => m.trust_streak, "signed"], ["trust_lots", "投信今日(張)", m => m.trust_lots, "int"],
+      ["trust5_pct", "投信5日/均量%", m => m.trust5_pct, "pct"], ["foreign_lots", "外資今日(張)", m => m.foreign_lots, "int"],
+      ["rev_yoy", "營收年增%"], ["rev_mom", "營收月增%"], ["chg", "漲跌%", m => m.chg, "pct"]],
+    lines: () => [], statuses: {UP: "法人買"},
+  },
+  {
+    id: "wein_down", name: "Weinstein 起跌", dir: "down",
+    desc: "第 3→4 階段：高檔盤整後跌破 100 日盤整區下緣，150 日線（≈30 週線）由平轉下彎。",
+    params: [["max_ext", "跌破幅度 ≤ %", "剛跌破", 100, 0.1], ["max_base", "盤整區深度 ≤ %", "100日高低差", 100, 0.45],
+      ["max_slope", "150日線近20天 ≤ %", "轉為下彎", 100, 0], ["prev_flat", "之前20天 ≥ %", "原本走平或上揚（負值）", 100, -0.03],
+      ["vol_mult", "量 ≥ 倍", "50日均量", 1, 1], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.le("未跌破盤整下緣", m.d_rng100_lo, 0, "%"), C.ge("已跌離太遠", m.d_rng100_lo, -P.max_ext, "%"),
+      C.le("盤整區太深", m.rng100_depth, P.max_base, "%"), C.le("150日線未下彎", m.ma150_slope, P.max_slope, "%"),
+      C.ge("150日線早已下彎", m.ma150_slope_prev, P.prev_flat, "%"), C.ge("量不足", m.vol_x50, P.vol_mult, "x")],
+    status: () => "DOWN", plan: m => [m.close, Math.max(m.high_today, m.rng100_lo ?? m.high_today)],
+    cols: [["d_rng100_lo", "跌破下緣%", m => m.d_rng100_lo, "pct"], ["rng100_lo", "盤整下緣"], ["rng100_depth", "盤整深度%", m => m.rng100_depth, "pct0"],
+      ["ma150_slope", "150日線近20天%", m => m.ma150_slope, "pct"], ["ma150_slope_prev", "之前20天%", m => m.ma150_slope_prev, "pct"], ["vol_x50", "量倍(50日)"]],
+    lines: m => [["盤整下緣", m.rng100_lo, "#22915a"]],
+    statuses: {DOWN: "起跌"},
+  },
+  {
+    id: "min_fail", name: "強勢股跌破 50 日線", dir: "down",
+    desc: "曾經的強勢股（離 52 週低點漲很多）剛跌破 50 日線，且 50 日線開始下彎：Minervini 的出場訊號。",
+    params: [["was_up", "離 52 週低點 ≥ %", "曾經強勢", 100, 0.5], ["max_below", "跌破 50 日線 ≤ %", "剛跌破", 100, 0.08],
+      ["max_slope", "50日線近2週 ≤ %", "下彎", 100, 0], ["vol_mult", "量 ≥ 倍", "20日均量", 1, 1], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("不是強勢股", m.from_52w_low, P.was_up, "%"), C.le("未跌破50日線", m.d_ma50, 0, "%"),
+      C.ge("已跌離太遠", m.d_ma50, -P.max_below, "%"), C.le("50日線未下彎", m.ma50_slope, P.max_slope, "%"), C.ge("量不足", m.vol_x20, P.vol_mult, "x")],
+    status: () => "DOWN", plan: planShort,
+    cols: [["d_ma50", "離50日線%", m => m.d_ma50, "pct"], ["ma50_slope", "50日線近2週%", m => m.ma50_slope, "pct"],
+      ["from_52w_low", "離52週低%", m => m.from_52w_low, "pct0"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"]],
+    lines: () => [], statuses: {DOWN: "跌破50日線"},
+  },
+  {
+    id: "parabolic", name: "卡馬吉拋物線轉弱", dir: "down",
+    desc: "前 10 天暴漲後，今天第一次收在前一天低點之下：拋物線行情可能結束。",
+    params: [["min_runup", "前10天漲幅 ≥ %", "", 100, 0.5], ["first_only", "只要第一次跌破", "1=是 0=否", 1, 1], P_PRICE, P_TURN],
+    checks: (m, P) => [...liq(m, P), C.ge("先前漲幅不足", m.runup10, P.min_runup, "%"),
+      P.first_only >= 1 ? C.is("不是第一次跌破昨低", m.first_break, "第一次跌破") : C.is("沒跌破昨低", m.break_prev_low, "跌破昨低")],
+    status: () => "DOWN", plan: planShort,
+    cols: [["runup10", "前10天漲幅%", m => m.runup10, "pct0"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"], ["d_ma10", "離10日線%", m => m.d_ma10, "pct"]],
+    lines: () => [], statuses: {DOWN: "轉弱"},
+  },
+  {
+    id: "tw_down", name: "台股常見起跌", dir: "down",
+    desc: "跌破季線（60 日線），再加上任一訊號：5/20 日線死亡交叉、爆量長黑跌破 20 日低點、投信連續賣超。",
+    params: [["min_black", "長黑實體 ≥ %", "開/收", 100, 0.03], ["vol_mult", "長黑量 ≥ 倍", "20日均量", 1, 1.5],
+      ["sell_days", "投信連賣 ≥", "天", 1, 3], P_PRICE, P_TURN],
+    checks: (m, P) => {
+      const black = (m.body ?? 0) <= -P.min_black && (m.vol_x20 ?? 0) >= P.vol_mult && m.break_low20;
+      const sell = (m.trust_streak ?? 0) <= -P.sell_days;
+      const sig = [m.death_cross && "死亡交叉", black && "爆量長黑", sell && "投信連賣"].filter(Boolean);
+      return [...liq(m, P), C.le("未跌破季線", m.d_ma60, 0, "%"),
+        {stage: "沒有起跌訊號", ok: sig.length > 0, gap: 0.5, actual: "無", need: "死叉／長黑／投信連賣", tags: sig.join("、")}];
+    },
+    status: () => "DOWN", plan: planShort,
+    cols: [["tags", "訊號", (m, ch) => ch.at(-1).tags || ""], ["d_ma60", "離季線%", m => m.d_ma60, "pct"], ["body", "實體%", m => m.body, "pct"],
+      ["vol_x20", "量倍(20日)"], ["trust_streak", "投信連買賣", m => m.trust_streak, "signed"]],
+    lines: () => [], statuses: {DOWN: "起跌"},
+  },
+];
+const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
+
+// ======================================================================
+// 狀態
+// ======================================================================
+let S = SBYID[store.get("bo_strategy", "qm")] || STRATS[0];
+let stocks = [], rows = [], near = [], P = {}, DEF = {}, CFG = {};
+let filter = "ALL", sortKey = null, sortAsc = true, selected = null, current = null, latestFile = null, isLatest = true;
+
+function defaultsFor(s) {
+  const d = Object.fromEntries(s.params.map(p => [p[0], p[4]]));
+  if (s.fromConfig) for (const k in d) if (CFG[k] !== undefined) d[k] = CFG[k];
+  return d;
+}
+function loadParams() {
+  DEF = defaultsFor(S);
+  const key = S.id === "qm" ? "bo_params" : "bo_params_" + S.id;       // 卡馬吉沿用舊版存的設定
+  try { P = {...DEF, ...JSON.parse(store.get(key, "{}"))}; } catch { P = {...DEF}; }
+}
+function saveParams() { store.set(S.id === "qm" ? "bo_params" : "bo_params_" + S.id, JSON.stringify(P)); }
+
+// ======================================================================
+// 策略列 / 參數框
+// ======================================================================
+function buildStratBar() {
+  const btn = s => `<button class="sbtn ${s.dir} ${s === S ? "on" : ""}" data-id="${s.id}">${esc(s.name)}</button>`;
+  $("#stratbar").innerHTML = `<span class="grp">起漲</span>${STRATS.filter(s => s.dir === "up").map(btn).join("")}` +
+    `<span class="grp">起跌</span>${STRATS.filter(s => s.dir === "down").map(btn).join("")}`;
+  document.querySelectorAll(".sbtn").forEach(b => b.onclick = () => selectStrategy(b.dataset.id));
+  $("#sdesc").textContent = S.desc;
+}
+function selectStrategy(id) {
+  S = SBYID[id]; store.set("bo_strategy", id);
+  filter = "ALL"; sortKey = null; selected = null; $("#chartCard").style.display = "none";
+  buildStratBar(); buildParamInputs(); loadParams(); fillParamInputs(); compute();
+}
+function buildParamInputs() {
+  $("#pname").textContent = S.name;
+  $("#pgrid").innerHTML = S.params.map(([k, label, hint]) =>
+    `<label><span>${esc(label)}<small>${esc(hint)}</small></span><input type="number" step="any" data-k="${k}"></label>`).join("");
+  document.querySelectorAll("#pgrid input").forEach(inp => inp.oninput = () => {
+    const def = S.params.find(d => d[0] === inp.dataset.k);
+    const v = parseFloat(inp.value);
+    if (!isNaN(v)) { P[def[0]] = v / def[3]; saveParams(); }
+    markChanged(); compute();
+  });
+  $("#pfixed").textContent = S.fromConfig && CFG.base_max ? `固定參數（改 config.json）：盤整最多 ${CFG.base_max} 天、先前漲幅回看 ${CFG.prior_lookback} 天` : "";
+}
+function fillParamInputs() {
+  document.querySelectorAll("#pgrid input").forEach(inp => {
+    const def = S.params.find(d => d[0] === inp.dataset.k);
+    inp.value = +(P[def[0]] * def[3]).toFixed(4);
+  });
+  markChanged();
+}
+function markChanged() {
+  document.querySelectorAll("#pgrid input").forEach(inp => inp.classList.toggle("changed", Math.abs((P[inp.dataset.k] ?? 0) - (DEF[inp.dataset.k] ?? 0)) > 1e-12));
+}
+
+// ======================================================================
+// 篩選
+// ======================================================================
+function makeRow(m, st, checks) {
+  const [entry, stop] = S.plan(m, st);
+  const risk = Math.abs(entry - stop) / entry * 100;
+  const r = {status: st, code: m.code, name: m.name, industry: m.industry, close: m.close, chg: m.chg,
+    entry: +entry.toFixed(2), stop: +stop.toFixed(2), risk: +risk.toFixed(2),
+    risk_ok: risk <= m.adr * (P.max_risk_vs_adr ?? 1), rs: m.rs, turn: m.turnover20, vol_x20: m.vol_x20, m};
+  for (const [k, , get] of S.cols) r[k] = get ? get(m, checks) : m[k];
+  return r;
+}
+function compute() {
+  rows = []; near = [];
+  if (!stocks.length) { $("#funnel").textContent = ""; render(); return; }
+  if (S.id !== "qm" && !("chg" in stocks[0])) {
+    $("#funnel").innerHTML = `<span class="warn">這天的資料是舊版</span>，還沒有「${esc(S.name)}」需要的指標；下次掃描（或按「重新掃描」）之後就會有。`;
+    render(); return;
+  }
+  if (S.needs === "chips" && !stocks.some(m => m.trust_streak != null)) {
+    $("#funnel").innerHTML = `<span class="warn">這天沒有籌碼資料</span>（${esc(current?.tw_data?.institutional || "舊版資料沒有籌碼欄位")}），此策略無法篩選。`;
+    render(); return;
+  }
+  const drop = new Map();
+  let order = null;
+  for (const m of stocks) {
+    const ch = S.checks(m, P);
+    if (!order) order = ch.map(c => c.stage);
+    const failed = ch.filter(c => !c.ok);
+    if (!failed.length) { rows.push(makeRow(m, S.status(m, P), ch)); continue; }
+    drop.set(failed[0].stage, (drop.get(failed[0].stage) || 0) + 1);
+    if (failed.length === 1 && !failed[0].hard && failed[0].gap < 9) near.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
+  }
+  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, WATCH: 1};
+  rows.sort((a, b) => (pri[a.status] - pri[b.status]) || ((b.vol_x20 || 0) - (a.vol_x20 || 0)));
+  near.sort((a, b) => a.miss.gap - b.miss.gap); near = near.slice(0, 10);
+  let left = stocks.length;
+  $("#funnel").innerHTML = `<b>篩選漏斗</b>　可篩選 ${stocks.length} 檔` + (order || []).map(s => {
+    const d = drop.get(s) || 0; left -= d;
+    return ` <span class="fstep ${d > stocks.length * 0.3 ? "big" : ""}">→ ${esc(s)} −${d}（剩 ${left}）</span>`;
+  }).join("");
+  render();
+}
+
+// ======================================================================
+// 表格
+// ======================================================================
+function allCols() {
+  return [["status", "狀態", null, "l"], ["code", "代號", null, "l"], ["name", "名稱", null, "l"], ["industry", "產業", null, "l"],
+    ["close", "收盤"], ["chg", "漲跌%", null, "pct"], ["entry", S.dir === "down" ? "參考價" : "進場"], ["stop", S.dir === "down" ? "停損(空)" : "停損"],
+    ["risk", "停損%"], ["lots", "張數"], ...S.cols.filter(c => c[0] !== "chg").map(([k, l, , f]) => [k, l, null, f]),
+    ["rs", "RS", null, "pct0"], ["turn", "均成交值(億)", null, "yi"]];
+}
+function sizeRows() {
+  const acct = +$("#acct").value || 0, risk = (+$("#risk").value || 0) / 100;
+  [...rows, ...near].forEach(r => {
+    const per = Math.abs(r.entry - r.stop);
+    let sh = per > 0 ? Math.floor(acct * risk / per) : 0;
+    sh = Math.min(sh, Math.floor(acct * 0.25 / r.entry));       // 單檔上限 25% 資金
+    r.lots = Math.round(sh / 10) / 100;                          // 張 (1張=1000股)
+  });
+}
+function visible() {
+  const q = $("#q").value.trim().toLowerCase(), okOnly = $("#okOnly").checked;
+  let r = rows.filter(x => (filter === "ALL" || x.status === filter) && (!okOnly || x.risk_ok) &&
+    (!q || `${x.code} ${x.name} ${x.industry}`.toLowerCase().includes(q)));
+  if (sortKey) r.sort((a, b) => { const x = a[sortKey] ?? -Infinity, y = b[sortKey] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); });
+  return r;
+}
+function badge(st) {
+  const label = S.statuses[st] || st;
+  return `<span class="badge ${st}">${esc(label)}</span>`;
+}
+function render() {
+  sizeRows();
+  const cols = allCols();
+  // 狀態分頁
+  const sts = Object.keys(S.statuses);
+  $("#tabs").innerHTML = `<button class="tab ${filter === "ALL" ? "on" : ""}" data-f="ALL">全部 ${rows.length}</button>` +
+    (sts.length > 1 ? sts.map(s => `<button class="tab ${filter === s ? "on" : ""}" data-f="${s}">${esc(S.statuses[s])} ${rows.filter(r => r.status === s).length}</button>`).join("") : "");
+  document.querySelectorAll("#tabs .tab").forEach(b => b.onclick = () => { filter = b.dataset.f; render(); });
+  $("#tbl thead").innerHTML = "<tr>" + cols.map(([k, t, , f]) =>
+    `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${esc(t)}</th>`).join("") + "</tr>";
+  document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; sortAsc = sortKey === k ? !sortAsc : true; sortKey = k; render(); });
+  const r = visible();
+  $("#tbl tbody").innerHTML = r.map(x => `<tr class="${x.status} ${x.code === selected ? "sel" : ""}" data-code="${esc(x.code)}">` +
+    cols.map(([k, , , f]) => {
+      let v;
+      if (k === "status") v = badge(x.status);
+      else if (k === "risk" && x.risk_ok === false) v = `<span class="bad" title="停損距離大於 ADR">${cell(x[k])}</span>`;
+      else if (f === "yi") v = cell(x[k] / 1e8);
+      else v = cell(x[k], f === "l" ? null : f);
+      return `<td class="${f === "l" ? "l" : ""}">${v}</td>`;
+    }).join("") + "</tr>").join("");
+  const has = stocks.length > 0;
+  $("#empty").style.display = r.length ? "none" : "block";
+  $("#empty").textContent = !has && S.id !== "qm" ? "這天的資料沒有個股指標（只保留最近 20 天），請選較新的日期。" :
+    has && S.id !== "qm" && !("chg" in stocks[0]) ? "這天的資料是舊版，等下次掃描後才能用這個策略。" :
+    rows.length ? "沒有符合篩選的結果" : "這天沒有符合條件的標的";
+  document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+  renderNear();
+}
+function renderNear() {
+  const box = $("#nearCard");
+  if (!near.length) { box.style.display = "none"; return; }
+  box.style.display = "";
+  if (!rows.length) $("#nearBox").open = true;
+  $("#nearSum").textContent = `${near.length} 檔只差一個條件`;
+  $("#nearBody").innerHTML = near.map(x => `<tr class="NEAR ${x.code === selected ? "sel" : ""}" data-code="${esc(x.code)}">
+    <td class="l">${esc(x.code)}</td><td class="l">${esc(x.name)}</td><td class="l">${esc(x.industry)}</td>
+    <td class="l"><span class="badge NEAR">${esc(x.miss.label || x.miss.stage)}</span></td>
+    <td>${esc(x.miss.actual)}</td><td>${esc(x.miss.need)}</td><td>${(x.miss.gap * 100).toFixed(0)}%</td>
+    <td>${cell(x.close)}</td><td>${cell(x.chg, "pct")}</td><td>${cell(x.vol_x20)}</td><td>${cell(x.rs, "pct0")}</td></tr>`).join("");
+  document.querySelectorAll("#nearBody tr").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+}
+
+// ======================================================================
+// 載入資料
+// ======================================================================
+async function loadDay(file) {
+  isLatest = file === latestFile;
+  const j = await (await fetch("data/history/" + file, {cache: "no-cache"})).json();
+  current = j; selected = null;
+  $("#chartCard").style.display = "none";
+  CFG = j.params || {};
+  stocks = j.stocks && j.stock_cols ? j.stocks.map(a => Object.fromEntries(j.stock_cols.map((c, i) => [c, a[i]]))) : [];
+  const dq = j.data_quality, tw = j.tw_data;
+  $("#meta").textContent = `資料日 ${j.date}・產生於 ${j.generated_at}・掃描 ${j.valid} 檔` +
+    (dq && (dq.fixed_bars || dq.dropped_bars) ? `・修正壞K棒 ${dq.fixed_bars + dq.dropped_bars} 根` : "") +
+    (tw ? `・法人 ${tw.institutional}・營收 ${tw.revenue}${tw.rev_month ? "（" + tw.rev_month + "）" : ""}` : "");
+  buildParamInputs(); loadParams(); fillParamInputs();
+  if (!stocks.length && S.id === "qm") {                    // 舊格式: 只有卡馬吉預設條件的結果
+    rows = (j.rows || []).map(r => ({...r, chg: null, risk: r["risk_%"], rs: (r.RS_pct ?? 0) / 100, turn: (r["turnover20_億"] ?? 0) * 1e8,
+      dist: (r["dist_to_pivot_%"] ?? 0) / 100, adr: r["ADR_%"], prior_gain: (r["prior_gain_%"] ?? 0) / 100, depth: (r["base_depth_%"] ?? 0) / 100, vol_x: r.vol_today_x}));
+    near = []; $("#funnel").textContent = ""; render(); return;
+  }
+  compute();
+}
+async function init() {
+  ["acct", "risk"].forEach(id => { $("#" + id).value = store.get("bo_" + id, $("#" + id).value);
+    $("#" + id).oninput = () => { store.set("bo_" + id, $("#" + id).value); render(); }; });
+  buildStratBar();
+  try {
+    const idx = await (await fetch("data/index.json", {cache: "no-cache"})).json();
+    if (!idx.length) throw 0;
+    $("#date").innerHTML = idx.map((d, i) => `<option value="${d.file}">${d.date}${i === 0 ? "（最新）" : ""}　卡馬吉 突破${d.triggered}／觀察${d.watch}</option>`).join("");
+    $("#date").onchange = () => loadDay($("#date").value);
+    latestFile = idx[0].file;
+    await loadDay(idx[0].file);
+  } catch (e) {
+    console.error(e);
+    $("#empty").textContent = "還沒有掃描結果：到 GitHub 的 Actions 頁面手動執行一次「Daily breakout scan」。";
+  }
+}
+
+$("#preset").onclick = () => { store.del(S.id === "qm" ? "bo_params" : "bo_params_" + S.id); P = {...DEF}; fillParamInputs(); compute(); };
+$("#q").oninput = render;
+$("#okOnly").onchange = render;
+$("#csv").onclick = () => {
+  const r = visible(), cols = allCols();
+  const val = (x, k, f) => k === "status" ? (S.statuses[x.status] || x.status) : f === "yi" ? (x[k] / 1e8).toFixed(2) :
+    (f === "pct" || f === "pct0") && typeof x[k] === "number" ? (x[k] * 100).toFixed(2) : x[k];
+  const csv = "﻿" + [cols.map(c => c[1]).join(","),
+    ...r.map(x => cols.map(([k, , , f]) => `"${String(val(x, k, f) ?? "").replace(/"/g, '""')}"`).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = `${S.id}_${current?.date || "data"}.csv`; a.click();
+};
+
+// ======================================================================
+// K 線圖
+// ======================================================================
+let chart, candle, volS, maS = {}, priceLines = [];
+function initChart() {
+  const css = getComputedStyle(document.documentElement);
+  const ink = css.getPropertyValue("--muted").trim(), line = css.getPropertyValue("--line").trim();
+  chart = LightweightCharts.createChart($("#chart"), {
+    autoSize: true,
+    layout: {background: {color: "transparent"}, textColor: ink, fontFamily: "inherit"},
+    grid: {vertLines: {color: line}, horzLines: {color: line}},
+    rightPriceScale: {borderColor: line}, timeScale: {borderColor: line}, crosshair: {mode: 0},
+  });
+  candle = chart.addCandlestickSeries({upColor: "#d93838", downColor: "#22915a", borderVisible: false,
+    wickUpColor: "#d93838", wickDownColor: "#22915a"});
+  volS = chart.addHistogramSeries({priceScaleId: "vol", priceFormat: {type: "volume"}});
+  chart.priceScale("vol").applyOptions({scaleMargins: {top: .8, bottom: 0}});
+  candle.priceScale().applyOptions({scaleMargins: {top: .05, bottom: .25}});
+  for (const [k, c] of [["ma10", "#f0a020"], ["ma20", "#7b61ff"], ["ma50", "#999"]])
+    maS[k] = chart.addLineSeries({color: c, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false});
+}
+async function showChart(code) {
+  selected = code; render();
+  const i = rows.find(r => r.code === code) || near.find(r => r.code === code);
+  if (!i) return;
+  const resp = isLatest ? await fetch(`data/charts/${code}.json`, {cache: "no-cache"}) : {ok: false};
+  $("#chartCard").style.display = "block";
+  $("#cTitle").textContent = `${i.code} ${i.name}　${i.industry || ""}`;
+  const st = i.status === "NEAR" ? `接近（卡在${i.miss.label || i.miss.stage}）` : (S.statuses[i.status] || i.status);
+  const kv = [["策略", S.name], ["狀態", st], [i.status === "NEAR" ? "假設進場" : S.dir === "down" ? "參考價" : "進場", i.entry],
+    [S.dir === "down" ? "停損(空)" : "停損", `${i.stop}（${cell(i.risk)}%）`], ["張數", i.lots]];
+  for (const [k, l, , f] of S.cols.slice(0, 4)) {
+    const v = i[k];
+    kv.push([l.replace("%", ""), v == null ? "—" : (f === "pct" || f === "pct0") ? (v * 100).toFixed(1) + "%" : f === "bool" ? (v ? "是" : "否") : v]);
+  }
+  $("#cKv").innerHTML = kv.map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("") +
+    ` <a href="https://tw.tradingview.com/chart/?symbol=${encodeURIComponent(i.code)}" target="_blank" rel="noopener">TradingView ↗</a>`;
+  const lines = [...S.lines(i.m), ["停損", i.stop, S.dir === "down" ? "#22915a" : "#d93838"]].filter(l => l[1] != null);
+  $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
+  if (!resp.ok) {
+    $("#chart").innerHTML = `<div class="empty">${isLatest ? "這檔沒有預先產生 K 線圖（每天只產生較接近各策略條件的約 200 檔），請點上方 TradingView。" : "歷史日期只保留表格，K 線圖只有最新一天。"}</div>`;
+    chart = null; maS = {}; return;
+  }
+  const j = await resp.json();
+  if (!chart) { $("#chart").innerHTML = ""; initChart(); }
+  candle.setData(j.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
+  volS.setData(j.bars.map(([time, o, h, l, c, v]) => ({time, value: v, color: c >= o ? "#e0525255" : "#2e9e5b55"})));
+  for (const k in maS) maS[k].setData(j.ma[k].map(([time, value]) => ({time, value})));
+  priceLines.forEach(p => candle.removePriceLine(p));
+  priceLines = lines.map(([title, price, color]) => candle.createPriceLine({price, color, lineStyle: 2, lineWidth: 1, title}));
+  chart.timeScale().fitContent();
+  $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
+// 「重新掃描」連到本 repo 的 Actions 頁 (由 <帳號>.github.io/<repo>/ 推得)
+(() => {
+  const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "memorysh";
+  const repo = location.pathname.split("/").filter(Boolean)[0] || "tw-breakout";
+  $("#rerun").href = `https://github.com/${owner}/${repo}/actions/workflows/scan.yml`;
+})();
+init();
+</script>
+</body>
+</html>
