@@ -127,7 +127,7 @@ def main() -> int:
     cdir = os.path.join(DATA, "charts")
     shutil.rmtree(cdir, ignore_errors=True)
     chart_codes = {r["code"] for r in rows}
-    loose = sorted((m for m in stocks if m["adr"] >= 2 and m["base_days"] >= 3 and m["depth"] <= 0.40
+    loose = sorted((m for m in stocks if m["adr"] >= 2 and m["base_days"] >= 1 and m["depth"] <= 0.45
                     and m["prior_gain"] >= 0.25 and m["ma_ok"] and m["dist"] <= 0.15),
                    key=lambda m: -m["rs"])
     for m in loose:
