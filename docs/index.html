@@ -60,6 +60,8 @@ details code{font-size:11.5px}
 .pgrid input{width:84px;text-align:right}
 .pgrid input.changed{border-color:var(--accent);background:var(--watch)}
 #funnel b{color:var(--ink)}
+.btnlink{font-size:13px;border:1px solid var(--line);border-radius:7px;padding:6px 12px;background:var(--card);color:var(--ink);text-decoration:none;white-space:nowrap}
+.btnlink:hover{border-color:var(--accent);color:var(--accent)}
 .fstep{white-space:nowrap}
 .fstep.big{color:var(--up);font-weight:600}
 </style>
@@ -71,6 +73,7 @@ details code{font-size:11.5px}
     <div class="sub">Qullamaggie 突破原則：大漲 → 高檔收斂盤整 → 放量突破。每個交易日 18:30 後自動更新。</div>
   </div>
   <label class="sub">日期 <select id="date"></select></label>
+  <a id="rerun" class="btnlink" target="_blank" rel="noopener" title="開啟 GitHub Actions，按 Run workflow 重新掃描">重新掃描 ↗</a>
 </header>
 
 <main>
@@ -364,6 +367,12 @@ async function showChart(code) {
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 
+// 「重新掃描」連到本 repo 的 Actions 頁 (由 <帳號>.github.io/<repo>/ 推得)
+(() => {
+  const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "memorysh";
+  const repo = location.pathname.split("/").filter(Boolean)[0] || "tw-breakout";
+  $("#rerun").href = `https://github.com/${owner}/${repo}/actions/workflows/scan.yml`;
+})();
 buildParamInputs(); head(); init();
 </script>
 </body>
