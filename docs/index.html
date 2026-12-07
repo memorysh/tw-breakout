@@ -41,6 +41,8 @@ tr.sel{background:var(--watch)}
 .badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600}
 .badge.TRIGGERED{background:var(--trig);color:var(--up)}
 .badge.WATCH{background:var(--watch);color:var(--accent)}
+.badge.NEAR{background:var(--line);color:var(--ink)}
+#nearBody tr{cursor:pointer}
 .bad{color:var(--up);font-weight:600}
 .empty{padding:36px;text-align:center;color:var(--muted)}
 #chartCard{display:none}
@@ -106,6 +108,16 @@ details code{font-size:11.5px}
         <button id="preset">重設為預設</button>
         <span class="sub" id="pfixed"></span>
       </div>
+    </details>
+  </div>
+
+  <div class="card" id="nearCard" style="display:none">
+    <details id="nearBox">
+      <summary><b>最接近條件</b>　<span class="sub" id="nearSum"></span>　<span class="sub">差距 = 離門檻還差多少（相對門檻的比例），越小越接近</span></summary>
+      <div class="tablewrap" style="max-height:40vh"><table>
+        <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">產業</th><th class="l">卡在</th><th>實際</th><th>門檻</th><th>差距</th>
+          <th>收盤</th><th>盤整高點</th><th>距高點%</th><th>先前漲幅%</th><th>深度%</th><th>RS</th></tr></thead>
+        <tbody id="nearBody"></tbody></table></div>
     </details>
   </div>
 
@@ -189,27 +201,63 @@ function classify(m) {
   return [null, "未突破/未接近高點或未收斂"];
 }
 
+function makeRow(m, st) {
+  const above = st === "TRIGGERED" || (st === "NEAR" && m.close > m.pivot);   // 已在高點上方: 用收盤價 / 當日低點
+  const [entry, stop] = above ? [m.close, m.low_today] : [m.pivot * 1.001, m.low3];
+  const risk = (entry - stop) / entry * 100;
+  return {
+    status: st, code: m.code, name: m.name, industry: m.industry, close: m.close, pivot: m.pivot,
+    "dist_to_pivot_%": +(m.dist * 100).toFixed(2), entry: +entry.toFixed(2), stop: +stop.toFixed(2),
+    "risk_%": +risk.toFixed(2), risk_ok: risk <= m.adr * P.max_risk_vs_adr, "ADR_%": m.adr,
+    "prior_gain_%": +(m.prior_gain * 100).toFixed(1), base_days: m.base_days,
+    "base_depth_%": +(m.depth * 100).toFixed(1), contraction: m.contraction, higher_lows: m.higher_lows,
+    vol_dryup: m.vol_dryup, vol_today_x: m.vol_x, "RS_pct": +(m.rs * 100).toFixed(1),
+    "turnover20_億": +(m.turnover20 / 1e8).toFixed(2),
+  };
+}
+
+// ---- 只差一關: 各條件獨立檢查，回傳沒過的關卡與差距 (相對門檻的比例) ----
+const pct = x => (x * 100).toFixed(1) + "%";
+function misses(m) {
+  const out = [];
+  const add = (stage, gap, actual, need) => out.push({stage, gap, actual, need});
+  if (m.close < P.min_price || m.turnover20 < P.min_turnover) add("流動性", 9, "", "");   // 不列入「接近」
+  if (m.adr < P.min_adr) add("ADR不足", (P.min_adr - m.adr) / P.min_adr, m.adr.toFixed(2) + "%", "≥ " + P.min_adr + "%");
+  if (m.base_days < P.base_min) add("盤整天數不足", (P.base_min - m.base_days) / P.base_min, m.base_days + " 天", "≥ " + P.base_min + " 天");
+  if (m.depth > P.max_depth) add("盤整太深", (m.depth - P.max_depth) / P.max_depth, pct(m.depth), "≤ " + pct(P.max_depth));
+  if (m.prior_gain < P.prior_move) add("先前漲幅不足", (P.prior_move - m.prior_gain) / P.prior_move, pct(m.prior_gain), "≥ " + pct(P.prior_move));
+  if (!m.ma_ok) add("均線不符", 0.5, "收盤<MA20 或 MA10<MA20", "沿均線上漲");
+  if (m.rs < 1 - P.rs_top) add("RS不足", (1 - P.rs_top - m.rs) / (1 - P.rs_top), "前 " + pct(1 - m.rs), "前 " + pct(P.rs_top));
+  const trig = m.close > m.pivot && (m.vol_x || 0) >= P.vol_mult;
+  const watch = m.dist >= 0 && m.dist <= P.pivot_near && m.contraction <= P.contraction;
+  if (!trig && !watch) {
+    const c = [];
+    if (m.close > m.pivot) c.push(["突破量不足", (P.vol_mult - (m.vol_x || 0)) / P.vol_mult, (m.vol_x || 0).toFixed(2) + " 倍", "≥ " + P.vol_mult + " 倍"]);
+    else {
+      if (m.dist > P.pivot_near) c.push(["離高點太遠", (m.dist - P.pivot_near) / P.pivot_near, pct(m.dist), "≤ " + pct(P.pivot_near)]);
+      if (m.contraction > P.contraction) c.push(["未收斂", (m.contraction - P.contraction) / P.contraction, m.contraction.toFixed(2), "≤ " + P.contraction]);
+    }
+    if (c.length === 1) add(...c[0]); else c.forEach(x => add(...x));
+  }
+  return out;
+}
+
+let near = [];
 function compute() {
-  if (!stocks.length) { render(); return; }             // 舊格式資料: 直接用伺服器的 rows
+  if (!stocks.length) { near = []; render(); return; }  // 舊格式資料: 直接用伺服器的 rows
   const drop = Object.fromEntries(STAGES.map(s => [s, 0]));
-  rows = [];
+  rows = []; near = [];
   for (const m of stocks) {
     let [st, stage] = classify(m);
     if (st && m.rs < 1 - P.rs_top) { st = null; stage = "RS不足"; }
-    if (!st) { drop[stage]++; continue; }
-    const [entry, stop] = st === "TRIGGERED" ? [m.close, m.low_today] : [m.pivot * 1.001, m.low3];
-    const risk = (entry - stop) / entry * 100;
-    rows.push({
-      status: st, code: m.code, name: m.name, industry: m.industry, close: m.close, pivot: m.pivot,
-      "dist_to_pivot_%": +(m.dist * 100).toFixed(2), entry: +entry.toFixed(2), stop: +stop.toFixed(2),
-      "risk_%": +risk.toFixed(2), risk_ok: risk <= m.adr * P.max_risk_vs_adr, "ADR_%": m.adr,
-      "prior_gain_%": +(m.prior_gain * 100).toFixed(1), base_days: m.base_days,
-      "base_depth_%": +(m.depth * 100).toFixed(1), contraction: m.contraction, higher_lows: m.higher_lows,
-      vol_dryup: m.vol_dryup, vol_today_x: m.vol_x, "RS_pct": +(m.rs * 100).toFixed(1),
-      "turnover20_億": +(m.turnover20 / 1e8).toFixed(2),
-    });
+    if (st) { rows.push(makeRow(m, st)); continue; }
+    drop[stage]++;
+    const ms = misses(m);
+    if (ms.length === 1 && ms[0].stage !== "流動性") near.push({...makeRow(m, "NEAR"), miss: ms[0]});
   }
   rows.sort((a, b) => (b.status === "TRIGGERED") - (a.status === "TRIGGERED") || a.contraction - b.contraction);
+  near.sort((a, b) => a.miss.gap - b.miss.gap);
+  near = near.slice(0, 10);
   let left = stocks.length;
   $("#funnel").innerHTML = `<b>篩選漏斗</b>　可篩選 ${stocks.length} 檔` + STAGES.map(s => {
     left -= drop[s];
@@ -218,10 +266,25 @@ function compute() {
   render();
 }
 
+function renderNear() {
+  const box = $("#nearCard");
+  if (!near.length) { box.style.display = "none"; return; }
+  box.style.display = "";
+  if (!rows.length) $("#nearBox").open = true;
+  $("#nearSum").textContent = `${near.length} 檔只差一個條件`;
+  $("#nearBody").innerHTML = near.map(x => `<tr class="NEAR ${x.code===selected?"sel":""}" data-code="${esc(x.code)}">
+    <td class="l">${esc(x.code)}</td><td class="l">${esc(x.name)}</td><td class="l">${esc(x.industry)}</td>
+    <td class="l"><span class="badge NEAR">${esc(x.miss.stage)}</span></td>
+    <td>${esc(x.miss.actual)}</td><td>${esc(x.miss.need)}</td><td>${(x.miss.gap * 100).toFixed(0)}%</td>
+    <td>${fmt(x.close)}</td><td>${fmt(x.pivot)}</td><td>${fmt(x["dist_to_pivot_%"])}</td>
+    <td>${fmt(x["prior_gain_%"])}</td><td>${fmt(x["base_depth_%"])}</td><td>${fmt(x.RS_pct)}</td></tr>`).join("");
+  document.querySelectorAll("#nearBody tr").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+}
+
 // ---- 部位大小 (瀏覽器端計算) ----
 function sizeRows() {
   const acct = +$("#acct").value || 0, risk = (+$("#risk").value || 0) / 100;
-  rows.forEach(r => {
+  [...rows, ...near].forEach(r => {
     const per = r.entry - r.stop;
     let sh = per > 0 ? Math.floor(acct * risk / per) : 0;
     sh = Math.min(sh, Math.floor(acct * 0.25 / r.entry));       // 單檔上限 25% 資金
@@ -262,6 +325,7 @@ function render() {
   $("#cAll").textContent = rows.length;
   $("#cT").textContent = rows.filter(x => x.status === "TRIGGERED").length;
   $("#cW").textContent = rows.filter(x => x.status === "WATCH").length;
+  renderNear();
 }
 
 async function loadDay(file) {
@@ -339,12 +403,12 @@ function initChart() {
 
 async function showChart(code) {
   selected = code; render();
-  const i = rows.find(r => r.code === code);
+  const i = rows.find(r => r.code === code) || near.find(r => r.code === code);
   const resp = isLatest ? await fetch(`data/charts/${code}.json`, {cache: "no-cache"}) : {ok: false};
   $("#chartCard").style.display = "block";
   $("#cTitle").textContent = `${i.code} ${i.name}　${i.industry || ""}`;
   $("#cKv").innerHTML = [
-    ["狀態", i.status === "TRIGGERED" ? "突破" : "觀察"], ["進場", i.entry], ["停損", `${i.stop}（${fmt(i["risk_%"])}%）`],
+    ["狀態", i.status === "TRIGGERED" ? "突破" : i.status === "WATCH" ? "觀察" : `接近（卡在${i.miss.stage}）`], [i.status === "NEAR" ? "假設進場" : "進場", i.entry], ["停損", `${i.stop}（${fmt(i["risk_%"])}%）`],
     ["張數", i.lots], ["先前漲幅", i["prior_gain_%"] + "%"], ["盤整", `${i.base_days}天 / 深 ${i["base_depth_%"]}%`],
     ["收斂比", i.contraction], ["低點墊高", i.higher_lows ? "是" : "否"]
   ].map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("") +
