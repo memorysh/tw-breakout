@@ -139,7 +139,7 @@ def clean_ohlc(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def download_history(universe: pd.DataFrame, period: str = "1y", chunk: int = 150,
+def download_history(universe: pd.DataFrame, period: str = "2y", chunk: int = 150,
                      progress_cb=None) -> dict[str, pd.DataFrame]:
     import yfinance as yf
 
@@ -227,6 +227,106 @@ def metrics(df: pd.DataFrame, p: Params) -> dict | None:
         "ret_3m": r2(c.iloc[-1] / c.iloc[-64] - 1, 4),
         "ret_6m": r2(c.iloc[-1] / c.iloc[-127] - 1, 4),
     }
+
+
+def extra_metrics(df: pd.DataFrame) -> dict:
+    """其他起漲/起跌策略用的指標 (只算數值不做篩選，門檻在網頁端)。
+    資料不夠長的欄位給 None。比率一律相對收盤價或前值，方便跨股票比較。"""
+    c, o, h, l, v = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
+    n = len(df)
+    close, prev = float(c.iloc[-1]), float(c.iloc[-2])
+
+    def ma(k, shift=0):
+        if n < k + shift:
+            return None
+        return float(c.iloc[n - k - shift:n - shift].mean())
+
+    def r(x, d=4):
+        return None if x is None or not np.isfinite(x) else round(float(x), d)
+
+    def ratio(a, b):
+        return None if a is None or b is None or b == 0 else a / b - 1
+
+    mas = {k: ma(k) for k in (5, 10, 20, 50, 60, 150, 200)}
+    vol20 = float(v.iloc[-21:-1].mean())
+    vol50 = float(v.iloc[-51:-1].mean())
+    out = {
+        "chg": r(close / prev - 1),                                   # 今日漲跌幅
+        "body": r(close / float(o.iloc[-1]) - 1),                     # 實體 (收/開-1)，>0 紅K
+        "vol_x20": r(float(v.iloc[-1]) / vol20, 2) if vol20 else None,
+        "vol_up": bool(v.iloc[-1] > v.iloc[-2]),
+        "high_today": r(h.iloc[-1], 2),
+    }
+    # --- 均線位置 (收盤相對均線) 與斜率 ---
+    for k in (10, 20, 50, 60, 150, 200):
+        out[f"d_ma{k}"] = r(ratio(close, mas[k]))
+    out["ma50_gt_150"] = None if mas[50] is None or mas[150] is None else bool(mas[50] > mas[150])
+    out["ma150_gt_200"] = None if mas[150] is None or mas[200] is None else bool(mas[150] > mas[200])
+    out["ma200_slope"] = r(ratio(mas[200], ma(200, 22)))             # 200MA 近 1 個月變化
+    out["ma50_slope"] = r(ratio(mas[50], ma(50, 10)))                # 50MA 近 2 週變化
+    # --- 52 週高低 ---
+    w = df.iloc[-250:]
+    out["from_52w_low"] = r(close / float(w["Low"].min()) - 1)
+    out["from_52w_high"] = r(close / float(w["High"].max()) - 1)     # <=0
+    # --- Weinstein (日線近似: 150 日均線 ≈ 30 週均線；盤整區 = 前 100 天，不含今天) ---
+    if n >= 192:
+        rng = df.iloc[-101:-1]
+        rh, rl = float(rng["High"].max()), float(rng["Low"].min())
+        out["rng100_hi"] = r(rh, 2)
+        out["rng100_lo"] = r(rl, 2)
+        out["rng100_depth"] = r((rh - rl) / rh)
+        out["d_rng100_hi"] = r(close / rh - 1)                        # >0 = 突破盤整上緣
+        out["d_rng100_lo"] = r(close / rl - 1)                        # <0 = 跌破盤整下緣
+        out["ma150_slope"] = r(ratio(mas[150], ma(150, 20)))          # 近 20 天
+        out["ma150_slope_prev"] = r(ratio(ma(150, 20), ma(150, 40)))  # 再前 20 天
+    else:
+        for k in ("rng100_hi", "rng100_lo", "rng100_depth", "d_rng100_hi", "d_rng100_lo", "ma150_slope", "ma150_slope_prev"):
+            out[k] = None
+    out["vol_x50"] = r(float(v.iloc[-1]) / vol50, 2) if vol50 else None
+    # --- O'Neil 口袋支點: 今天上漲，量 > 前 10 天下跌日的最大量 ---
+    prev10 = df.iloc[-11:-1]
+    down = prev10[prev10["Close"] < prev10["Close"].shift(1).fillna(prev10["Open"])]
+    max_down = float(down["Volume"].max()) if len(down) else 0.0
+    out["pp_vol_ratio"] = r(float(v.iloc[-1]) / max_down, 2) if max_down else 99.0
+    # --- NR7 (昨天是近 7 天振幅最小) / 近 5 天平均振幅 ---
+    rngs = (h - l) / c.shift(1)
+    out["nr7_prev"] = bool(rngs.iloc[-2] <= rngs.iloc[-8:-1].min()) if n > 9 else None
+    out["range5_prev"] = r(float(rngs.iloc[-6:-1].mean()))
+    # --- TTM Squeeze: 布林(20,2) 在肯特納(20,1.5ATR) 內 ---
+    def squeeze_at(end):
+        cc, hh, ll = c.iloc[end - 20:end], h.iloc[end - 20:end], l.iloc[end - 20:end]
+        m, sd = cc.mean(), cc.std(ddof=0)
+        tr = pd.concat([hh - ll, (hh - c.shift(1).iloc[end - 20:end]).abs(), (ll - c.shift(1).iloc[end - 20:end]).abs()], axis=1).max(axis=1)
+        atr = tr.mean()
+        return bool(m + 2 * sd < m + 1.5 * atr and m - 2 * sd > m - 1.5 * atr)
+    if n >= 30:
+        out["sq_now"] = squeeze_at(n)
+        out["sq_prev"] = squeeze_at(n - 1)
+        out["sq_days"] = int(sum(squeeze_at(n - 1 - i) for i in range(10)))   # 前 10 天有幾天在擠壓
+        mid = (float(h.iloc[-20:].max()) + float(l.iloc[-20:].min())) / 2
+        out["sq_mom"] = r(close / ((mid + mas[20]) / 2) - 1)                    # 動能 >0 偏多
+    else:
+        out["sq_now"] = out["sq_prev"] = out["sq_mom"] = None
+        out["sq_days"] = 0
+    # --- 均線糾結 (昨天 5/10/20/60 均線的最大最小差 / 收盤) ---
+    if n >= 62:
+        prev_mas = [ma(k, 1) for k in (5, 10, 20, 60)]
+        out["ma_spread_prev"] = r((max(prev_mas) - min(prev_mas)) / prev)
+        out["above_all_ma"] = bool(close > max(mas[5], mas[10], mas[20], mas[60]))
+    else:
+        out["ma_spread_prev"], out["above_all_ma"] = None, None
+    # --- 拋物線: 昨天以前 10 天的漲幅；今天是否跌破昨低 ---
+    out["runup10"] = r(float(c.iloc[-2]) / float(l.iloc[-12:-2].min()) - 1)
+    out["break_prev_low"] = bool(close < float(l.iloc[-2]))
+    out["first_break"] = bool(close < float(l.iloc[-2]) and all(c.iloc[-6 + i] >= l.iloc[-7 + i] for i in range(5)))
+    # --- 台股常見起跌: 5MA 在近 3 天內跌破 20MA、跌破季線、跌破 20 日低點 ---
+    if n >= 64:
+        ma5_3, ma20_3 = ma(5, 3), ma(20, 3)
+        out["death_cross"] = bool(mas[5] < mas[20] and ma5_3 >= ma20_3)
+        out["break_low20"] = bool(close < float(l.iloc[-21:-1].min()))
+    else:
+        out["death_cross"] = out["break_low20"] = None
+    return out
 
 
 def classify(m: dict, p: Params) -> tuple[str | None, str | None]:

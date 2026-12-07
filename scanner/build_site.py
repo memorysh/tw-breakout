@@ -25,6 +25,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 import breakout_scanner as bs  # noqa: E402
+import tw_data  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -32,7 +33,10 @@ TZ = ZoneInfo("Asia/Taipei")
 MIN_VALID = int(os.getenv("MIN_VALID", 300))
 FLOOR_PRICE = 5            # 網頁可篩選範圍的最低股價
 FLOOR_TURNOVER = 1e7       # 網頁可篩選範圍的最低 20 日均成交值 (1000 萬)
-MAX_CHARTS = 80            # 每天最多產生幾檔 K 線圖 (其餘連到 TradingView)   # 有效下載檔數低於此值視為 Yahoo 被擋，不覆蓋結果
+INSTI_DAYS = 5              # 抓近幾個交易日的法人買賣超
+MAX_CHARTS = 80
+MAX_EXTRA_CHARTS = 120     # 其他策略訊號股再多產生幾檔 K 線圖
+FULL_DAYS = 20             # 最近幾天的歷史保留全部股票指標 (網頁可改條件)            # 每天最多產生幾檔 K 線圖 (其餘連到 TradingView)   # 有效下載檔數低於此值視為 Yahoo 被擋，不覆蓋結果
 
 
 def load_params() -> tuple[bs.Params, dict]:
@@ -99,11 +103,37 @@ def main() -> int:
         m = bs.metrics(df, p)
         if m is None or m["close"] < FLOOR_PRICE or m["turnover20"] < FLOOR_TURNOVER:
             continue
+        m.update(bs.extra_metrics(df))
         m["rs"] = round(float(rs.loc[code].max()), 4) if code in rs.index else 0.0
         m["code"] = code
         m["name"] = str(info.loc[code, "name"]) if code in info.index else ""
         m["industry"] = str(info.loc[code, "industry"]) if code in info.index else ""
         stocks.append(m)
+    # --- 籌碼與營收 (best-effort) ---
+    if os.getenv("SKIP_TW_DATA") != "1":
+        ref = max(data.values(), key=len)
+        dates = [d.date() for d in ref.index[-INSTI_DAYS:]]
+        insti = tw_data.institutional(dates)
+        rev = tw_data.monthly_revenue()
+    else:
+        insti, rev = {}, {}
+        tw_data.STATUS.update(institutional="略過", revenue="略過")
+    for m in stocks:
+        it = insti.get(m["code"])
+        shares20 = m["turnover20"] / m["close"] if m["close"] else 0      # 20 日均量 (股)
+        if it:
+            tr = [x for x in it["trust"] if x is not None]
+            m["trust_streak"] = tw_data.streak(it["trust"])
+            m["trust_lots"] = round((it["trust"][-1] or 0) / 1000)        # 今日投信買賣超 (張)
+            m["trust5_pct"] = round(sum(tr) / (shares20 * len(tr)), 4) if tr and shares20 else None
+            m["foreign_streak"] = tw_data.streak(it["foreign"])
+            m["foreign_lots"] = round((it["foreign"][-1] or 0) / 1000)
+        else:
+            m["trust_streak"] = m["trust_lots"] = m["trust5_pct"] = m["foreign_streak"] = m["foreign_lots"] = None
+        rv = rev.get(m["code"], {})
+        m["rev_yoy"], m["rev_mom"] = rv.get("rev_yoy"), rv.get("rev_mom")
+    rev_month = next((v["rev_month"] for v in rev.values() if v.get("rev_month")), None)
+
     cols = list(stocks[0].keys()) if stocks else []
     print(f"  網頁可篩選股票 {len(stocks)} 檔", flush=True)
 
@@ -114,6 +144,7 @@ def main() -> int:
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
         "funnel": funnel,
+        "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": INSTI_DAYS},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
         "rows": rows,
@@ -134,6 +165,17 @@ def main() -> int:
         if len(chart_codes) >= MAX_CHARTS:
             break
         chart_codes.add(m["code"])
+    # 其他策略常見的訊號股: 放量大漲大跌、突破/跌破 100 日盤整、擠壓剛釋放、均線糾結
+    def notable(m):
+        g = lambda k: m.get(k)  # noqa: E731
+        return ((g("vol_x20") or 0) >= 2 and abs(g("chg") or 0) >= 0.04) \
+            or (g("d_rng100_hi") or -1) > 0 or (g("d_rng100_lo") or 1) < 0 \
+            or (g("sq_prev") and not g("sq_now")) or (g("ma_spread_prev") or 1) <= 0.03 \
+            or (g("pp_vol_ratio") or 0) >= 1 and (g("chg") or 0) > 0 and abs(g("d_ma10") or 1) <= 0.03 \
+            or (g("trust_streak") or 0) >= 3
+    extra = sorted((m for m in stocks if m["code"] not in chart_codes and notable(m)), key=lambda m: -m["turnover20"])
+    for m in extra[:MAX_EXTRA_CHARTS]:
+        chart_codes.add(m["code"])
     for code in chart_codes:
         write_json(os.path.join(cdir, f"{code}.json"), chart_json(data[code]))
     print(f"  K線圖 {len(chart_codes)} 檔", flush=True)
@@ -145,6 +187,14 @@ def main() -> int:
     for f in files[:-keep]:
         os.remove(os.path.join(hdir, f))
     files = files[-keep:]
+    # 超過 FULL_DAYS 天的歷史只留預設結果，拿掉全部股票的指標以控制 repo 大小
+    for f in files[:-FULL_DAYS]:
+        fp = os.path.join(hdir, f)
+        with open(fp, encoding="utf-8") as fh:
+            j = json.load(fh)
+        if "stocks" in j:
+            j.pop("stocks"); j.pop("stock_cols", None)
+            write_json(fp, j)
     idx = []
     for f in reversed(files):
         with open(os.path.join(hdir, f), encoding="utf-8") as fh:
