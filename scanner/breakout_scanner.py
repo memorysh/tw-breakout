@@ -111,6 +111,34 @@ def get_universe() -> pd.DataFrame:
 # ----------------------------------------------------------------------------
 # 2. 下載日K
 # ----------------------------------------------------------------------------
+DATA_QUALITY = {"fixed_bars": 0, "dropped_bars": 0, "stocks_fixed": 0}
+
+
+def clean_ohlc(df: pd.DataFrame) -> pd.DataFrame:
+    """修正 Yahoo 台股日K常見的壞資料:
+    - O/H/L/C 任一 <= 0 的列 → 刪除
+    - High/Low 不包住 Open/Close → 修正
+    - 單日 High/Low > 1.25 (台股漲跌停 ±10%，最大振幅約 1.22) → High/Low 改用實體 K 棒
+    """
+    df = df.copy()
+    px = ["Open", "High", "Low", "Close"]
+    bad = (df[px] <= 0).any(axis=1)
+    DATA_QUALITY["dropped_bars"] += int(bad.sum())
+    df = df[~bad]
+    body_hi = df[["Open", "Close"]].max(axis=1)
+    body_lo = df[["Open", "Close"]].min(axis=1)
+    df["High"] = df[["High", "Open", "Close"]].max(axis=1)
+    df["Low"] = df[["Low", "Open", "Close"]].min(axis=1)
+    spike = (df["High"] / df["Low"]) > 1.25
+    n = int(spike.sum())
+    if n:
+        df.loc[spike, "High"] = body_hi[spike]
+        df.loc[spike, "Low"] = body_lo[spike]
+        DATA_QUALITY["fixed_bars"] += n
+        DATA_QUALITY["stocks_fixed"] += 1
+    return df
+
+
 def download_history(universe: pd.DataFrame, period: str = "1y", chunk: int = 150,
                      progress_cb=None) -> dict[str, pd.DataFrame]:
     import yfinance as yf
@@ -129,6 +157,7 @@ def download_history(universe: pd.DataFrame, period: str = "1y", chunk: int = 15
                 df = raw[s] if len(batch) > 1 else raw
                 df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
                 df = df[df["Volume"] > 0]
+                df = clean_ohlc(df)
                 if len(df) >= 130:
                     out[s.split(".")[0]] = df
             except Exception:  # noqa: BLE001
@@ -143,109 +172,113 @@ def adr_pct(df: pd.DataFrame) -> float:
     return float(((df["High"] / df["Low"]).mean() - 1) * 100)
 
 
-def analyze(df: pd.DataFrame, p: Params, diag: dict | None = None) -> dict | None:
-    """回傳分析結果 dict；不符合基本條件回傳 None。diag 會記錄被哪一關刷掉"""
-    def fail(stage: str):
-        if diag is not None:
-            diag[stage] = diag.get(stage, 0) + 1
-        return None
+STAGES = ["資料不足", "股價太低", "成交值不足", "ADR不足", "盤整天數不足", "盤整太深", "先前漲幅不足",
+          "均線不符", "未突破/未接近高點或未收斂", "RS不足"]
 
+
+def metrics(df: pd.DataFrame, p: Params) -> dict | None:
+    """計算單檔所有指標 (不做篩選)。base_max / prior_lookback 會影響盤整區定義，所以要傳 p。"""
     if len(df) < 130:
-        return fail("資料不足")
+        return None
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
     close = float(c.iloc[-1])
-    if close < p.min_price:
-        return fail("股價太低")
-
-    turnover20 = float((c * v).iloc[-20:].mean())
-    if turnover20 < p.min_turnover:
-        return fail("成交值不足")
-    adr20 = adr_pct(df.iloc[-20:])
-    if adr20 < p.min_adr:
-        return fail("ADR不足")
-
-    ma10 = c.rolling(10).mean()
-    ma20 = c.rolling(20).mean()
-    ma50 = c.rolling(50).mean()
+    ma10, ma20, ma50 = (c.rolling(n).mean() for n in (10, 20, 50))
     vol50 = float(v.iloc[-51:-1].mean())
+    adr20 = adr_pct(df.iloc[-20:])
 
-    # --- 盤整區: 以「昨天以前」近 base_max 天的最高點為盤整起點 ---
-    hist = df.iloc[:-1]                                   # 不含今天，用來定義 pivot
+    # 盤整區: 以「昨天以前」近 base_max 天的最高點為盤整起點
+    hist = df.iloc[:-1]
     window = hist.iloc[-p.base_max:]
     hi_pos = int(np.argmax(window["High"].values))
     base = window.iloc[hi_pos:]
     base_len = len(base)
-    if base_len < p.base_min:
-        return fail("盤整天數不足")
     pivot = float(base["High"].max())
     base_low = float(base["Low"].min())
-    depth = (pivot - base_low) / pivot
-    if depth > p.max_depth:
-        return fail("盤整太深")
+    lo_i = int(np.argmin(base["Low"].values))
 
-    # --- 先前漲幅: 盤整高點前 prior_lookback 天的最低點 → 盤整高點 ---
+    # 先前漲幅: 盤整高點前 prior_lookback 天的最低點 → 盤整高點
     hi_idx = len(hist) - len(window) + hi_pos
     pre = hist.iloc[max(0, hi_idx - p.prior_lookback):hi_idx + 1]
-    prior_low = float(pre["Low"].min())
-    prior_gain = pivot / prior_low - 1
-    if prior_gain < p.prior_move:
-        return fail("先前漲幅不足")
+    prior_gain = pivot / float(pre["Low"].min()) - 1
 
-    # --- 波動收斂 ---
+    # 波動收斂
     recent_adr = adr_pct(hist.iloc[-5:])
     early = base.iloc[: max(3, base_len // 2)]
     early_adr = adr_pct(early) if len(early) >= 3 else adr20
     contraction = recent_adr / early_adr if early_adr > 0 else 1.0
-    tight = contraction <= p.contraction
 
-    # --- 低點墊高 (加分) ---
     half = base_len // 2
-    higher_lows = half >= 2 and float(base["Low"].iloc[half:].min()) >= float(base["Low"].iloc[:half].min())
+    higher_lows = bool(half >= 2 and float(base["Low"].iloc[half:].min()) >= float(base["Low"].iloc[:half].min()))
 
-    # --- 均線 ---
-    ma_ok = close > ma20.iloc[-1] and ma10.iloc[-1] >= ma20.iloc[-1]
-    if not ma_ok:
-        return fail("均線不符")
-
-    vol_dryup = float(v.iloc[-6:-1].mean()) / vol50 if vol50 else np.nan
-    vol_today = float(v.iloc[-1]) / vol50 if vol50 else np.nan
-
-    # --- 狀態判斷 ---
-    dist = pivot / close - 1                        # >0 代表還在 pivot 下方
-    if close > pivot and vol_today >= p.vol_mult:
-        status = "TRIGGERED"
-        entry = close
-        stop = float(l.iloc[-1])                    # 當日低點
-    elif 0 <= dist <= p.pivot_near and tight:
-        status = "WATCH"
-        entry = pivot * 1.001                       # 突破 pivot 一檔進場
-        stop = float(l.iloc[-3:].min())             # 近3日低點
-    else:
-        return fail("未突破/未接近高點或未收斂")
-
-    risk_pct = (entry - stop) / entry * 100
+    r2 = lambda x, n=2: round(float(x), n)  # noqa: E731
     return {
-        "status": status,
-        "close": round(close, 2),
-        "pivot": round(pivot, 2),
-        "dist_to_pivot_%": round(dist * 100, 2),
-        "entry": round(entry, 2),
-        "stop": round(stop, 2),
-        "risk_%": round(risk_pct, 2),
-        "risk_ok": risk_pct <= adr20 * p.max_risk_vs_adr,
-        "ADR_%": round(adr20, 2),
-        "prior_gain_%": round(prior_gain * 100, 1),
-        "base_days": base_len,
-        "base_depth_%": round(depth * 100, 1),
-        "contraction": round(contraction, 2),
-        "higher_lows": higher_lows,
-        "vol_dryup": round(vol_dryup, 2),
-        "vol_today_x": round(vol_today, 2),
+        "close": r2(close), "pivot": r2(pivot), "base_low": r2(base_low),
+        "pivot_date": str(base.index[0].date()), "low_date": str(base.index[lo_i].date()),
+        "dist": r2(pivot / close - 1, 4),                 # >0 代表還在 pivot 下方
+        "base_days": base_len, "depth": r2((pivot - base_low) / pivot, 4),
+        "prior_gain": r2(prior_gain, 4), "adr": r2(adr20), "turnover20": round(float((c * v).iloc[-20:].mean())),
+        "contraction": r2(contraction), "higher_lows": higher_lows,
+        "ma_ok": bool(close > ma20.iloc[-1] and ma10.iloc[-1] >= ma20.iloc[-1]),
         "above_ma50": bool(close > ma50.iloc[-1]),
-        "turnover20_億": round(turnover20 / 1e8, 2),
-        "ret_1m": float(c.iloc[-1] / c.iloc[-22] - 1),
-        "ret_3m": float(c.iloc[-1] / c.iloc[-64] - 1),
-        "ret_6m": float(c.iloc[-1] / c.iloc[-127] - 1),
+        "vol_dryup": r2(float(v.iloc[-6:-1].mean()) / vol50) if vol50 else None,
+        "vol_x": r2(float(v.iloc[-1]) / vol50) if vol50 else None,
+        "low_today": r2(l.iloc[-1]), "low3": r2(l.iloc[-3:].min()),
+        "ret_1m": r2(c.iloc[-1] / c.iloc[-22] - 1, 4),
+        "ret_3m": r2(c.iloc[-1] / c.iloc[-64] - 1, 4),
+        "ret_6m": r2(c.iloc[-1] / c.iloc[-127] - 1, 4),
+    }
+
+
+def classify(m: dict, p: Params) -> tuple[str | None, str | None]:
+    """依參數判斷: 回傳 (狀態, None) 或 (None, 被刷掉的關卡)。不含 RS (由 scan 處理)。
+    docs/index.html 的 classify() 是同一套邏輯，修改時兩邊要一起改。"""
+    if m["close"] < p.min_price: return None, "股價太低"                      # noqa: E701
+    if m["turnover20"] < p.min_turnover: return None, "成交值不足"            # noqa: E701
+    if m["adr"] < p.min_adr: return None, "ADR不足"                           # noqa: E701
+    if m["base_days"] < p.base_min: return None, "盤整天數不足"               # noqa: E701
+    if m["depth"] > p.max_depth: return None, "盤整太深"                       # noqa: E701
+    if m["prior_gain"] < p.prior_move: return None, "先前漲幅不足"             # noqa: E701
+    if not m["ma_ok"]: return None, "均線不符"                                 # noqa: E701
+    if m["close"] > m["pivot"] and (m["vol_x"] or 0) >= p.vol_mult:
+        return "TRIGGERED", None
+    if 0 <= m["dist"] <= p.pivot_near and m["contraction"] <= p.contraction:
+        return "WATCH", None
+    return None, "未突破/未接近高點或未收斂"
+
+
+def trade_plan(m: dict, status: str, p: Params) -> dict:
+    if status == "TRIGGERED":
+        entry, stop = m["close"], m["low_today"]          # 當日低點
+    else:
+        entry, stop = m["pivot"] * 1.001, m["low3"]       # 突破 pivot 一檔進場，近3日低點
+    risk_pct = (entry - stop) / entry * 100
+    return {"entry": round(entry, 2), "stop": round(stop, 2), "risk_%": round(risk_pct, 2),
+            "risk_ok": bool(risk_pct <= m["adr"] * p.max_risk_vs_adr)}
+
+
+def analyze(df: pd.DataFrame, p: Params, diag: dict | None = None) -> dict | None:
+    """回傳分析結果 dict；不符合條件回傳 None。diag 會記錄被哪一關刷掉"""
+    m = metrics(df, p)
+    stage = "資料不足" if m is None else None
+    status = None
+    if m is not None:
+        status, stage = classify(m, p)
+    if stage:
+        if diag is not None:
+            diag[stage] = diag.get(stage, 0) + 1
+            if stage == "盤整太深":
+                diag["_ctx"] = {k: m[k] for k in ("close", "pivot", "pivot_date", "base_low", "low_date", "depth")}
+        return None
+    plan = trade_plan(m, status, p)
+    return {
+        "status": status, "close": m["close"], "pivot": m["pivot"],
+        "dist_to_pivot_%": round(m["dist"] * 100, 2), **plan,
+        "ADR_%": m["adr"], "prior_gain_%": round(m["prior_gain"] * 100, 1),
+        "base_days": m["base_days"], "base_depth_%": round(m["depth"] * 100, 1),
+        "contraction": m["contraction"], "higher_lows": m["higher_lows"],
+        "vol_dryup": m["vol_dryup"], "vol_today_x": m["vol_x"], "above_ma50": m["above_ma50"],
+        "turnover20_億": round(m["turnover20"] / 1e8, 2),
+        "ret_1m": m["ret_1m"], "ret_3m": m["ret_3m"], "ret_6m": m["ret_6m"],
     }
 
 
@@ -271,7 +304,12 @@ def scan(universe: pd.DataFrame, data: dict[str, pd.DataFrame], p: Params,
     info = universe.set_index("code")
     results = []
     for code, df in data.items():
+        before = dict(diag) if diag is not None else None
         r = analyze(df, p, diag)
+        if diag is not None and r is None and diag.get("盤整太深", 0) > (before or {}).get("盤整太深", 0):
+            samples = diag.setdefault("_depth_samples", [])
+            if len(samples) < 15:
+                samples.append({"code": code, **diag.get("_ctx", {})})
         if r is None:
             continue
         if code in rs.index:

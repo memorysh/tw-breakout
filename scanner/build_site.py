@@ -29,7 +29,10 @@ import breakout_scanner as bs  # noqa: E402
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
 TZ = ZoneInfo("Asia/Taipei")
-MIN_VALID = int(os.getenv("MIN_VALID", 300))   # 有效下載檔數低於此值視為 Yahoo 被擋，不覆蓋結果
+MIN_VALID = int(os.getenv("MIN_VALID", 300))
+FLOOR_PRICE = 5            # 網頁可篩選範圍的最低股價
+FLOOR_TURNOVER = 1e7       # 網頁可篩選範圍的最低 20 日均成交值 (1000 萬)
+MAX_CHARTS = 80            # 每天最多產生幾檔 K 線圖 (其餘連到 TradingView)   # 有效下載檔數低於此值視為 Yahoo 被擋，不覆蓋結果
 
 
 def load_params() -> tuple[bs.Params, dict]:
@@ -82,12 +85,27 @@ def main() -> int:
 
     diag: dict = {}
     res = bs.scan(uni, data, p, account=1e9, risk=0.01, diag=diag)   # 張數改在網頁端依個人資金計算
-    order = ["資料不足", "股價太低", "成交值不足", "ADR不足", "盤整天數不足", "盤整太深", "先前漲幅不足",
-             "均線不符", "未突破/未接近高點或未收斂", "RS不足"]
-    funnel = [{"stage": k, "dropped": diag.get(k, 0)} for k in order]
+    funnel = [{"stage": k, "dropped": diag.get(k, 0)} for k in bs.STAGES]
+    print("資料修正:", bs.DATA_QUALITY, flush=True)
     print("篩選漏斗:", ", ".join(f"{f['stage']} -{f['dropped']}" for f in funnel), flush=True)
     res = res.drop(columns=[c for c in ("張", "shares") if c in res.columns], errors="ignore")
     rows = [] if res.empty else res.astype(object).where(res.notna(), None).to_dict("records")
+
+    # --- 給網頁即時篩選用: 所有「基本流動性」股票的指標 (欄位式存放以縮小檔案) ---
+    rs = bs.rs_table(data)
+    info = uni.set_index("code")
+    stocks = []
+    for code, df in data.items():
+        m = bs.metrics(df, p)
+        if m is None or m["close"] < FLOOR_PRICE or m["turnover20"] < FLOOR_TURNOVER:
+            continue
+        m["rs"] = round(float(rs.loc[code].max()), 4) if code in rs.index else 0.0
+        m["code"] = code
+        m["name"] = str(info.loc[code, "name"]) if code in info.index else ""
+        m["industry"] = str(info.loc[code, "industry"]) if code in info.index else ""
+        stocks.append(m)
+    cols = list(stocks[0].keys()) if stocks else []
+    print(f"  網頁可篩選股票 {len(stocks)} 檔", flush=True)
 
     day = last_bar.strftime("%Y%m%d")
     payload = {
@@ -96,7 +114,11 @@ def main() -> int:
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
         "funnel": funnel,
+        "data_quality": dict(bs.DATA_QUALITY),
+        "depth_samples": diag.get("_depth_samples", []),
         "rows": rows,
+        "stock_cols": cols,
+        "stocks": [[m[c] for c in cols] for m in stocks],
     }
     write_json(os.path.join(DATA, "history", f"{day}.json"), payload)
     write_json(os.path.join(DATA, "latest.json"), payload)
@@ -104,8 +126,17 @@ def main() -> int:
     # 日K圖: 每天覆蓋
     cdir = os.path.join(DATA, "charts")
     shutil.rmtree(cdir, ignore_errors=True)
-    for r in rows:
-        write_json(os.path.join(cdir, f"{r['code']}.json"), chart_json(data[r["code"]]))
+    chart_codes = {r["code"] for r in rows}
+    loose = sorted((m for m in stocks if m["adr"] >= 2 and m["base_days"] >= 3 and m["depth"] <= 0.40
+                    and m["prior_gain"] >= 0.25 and m["ma_ok"] and m["dist"] <= 0.15),
+                   key=lambda m: -m["rs"])
+    for m in loose:
+        if len(chart_codes) >= MAX_CHARTS:
+            break
+        chart_codes.add(m["code"])
+    for code in chart_codes:
+        write_json(os.path.join(cdir, f"{code}.json"), chart_json(data[code]))
+    print(f"  K線圖 {len(chart_codes)} 檔", flush=True)
 
     # 歷史清單 + 清除過舊
     hdir = os.path.join(DATA, "history")
