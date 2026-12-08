@@ -79,6 +79,22 @@ tr.UP td:first-child{box-shadow:inset 3px 0 var(--up)}
 tr.DOWN td:first-child{box-shadow:inset 3px 0 var(--down)}
 .pos{color:var(--up)}.neg{color:var(--down)}
 .warn{color:var(--up);font-weight:600}
+.sbtn.mix.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.badge.MIX{background:var(--watch);color:var(--accent)}
+.badge.STAR{background:#fff4d6;color:#a36a00}
+tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
+.star{cursor:pointer;color:var(--muted);font-size:15px;line-height:1;user-select:none}
+.star.on{color:#e0a100}
+#sectors{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:12px}
+.chip{border:1px solid var(--line);border-radius:14px;padding:2px 9px;cursor:pointer;background:var(--card);color:var(--ink)}
+.chip b{color:var(--accent);margin-left:3px}
+.chip.on{background:var(--accent);color:#fff;border-color:var(--accent)}.chip.on b{color:#fff}
+#mktCard{padding:10px 14px}
+.mkt{display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:12.5px}
+.mkt .reg{font-weight:700;font-size:14px;padding:3px 10px;border-radius:8px}
+.reg.bull{background:var(--trig);color:var(--up)}.reg.bear{background:rgba(34,145,90,.14);color:var(--down)}.reg.neutral{background:var(--line);color:var(--ink)}
+.mkt .it b{font-weight:600}
+.mkt .hint{color:var(--muted)}
 </style>
 </head>
 <body>
@@ -92,6 +108,7 @@ tr.DOWN td:first-child{box-shadow:inset 3px 0 var(--down)}
 </header>
 
 <main>
+  <div class="card" id="mktCard" style="display:none"><div class="mkt" id="mkt"></div></div>
   <div class="card">
     <div class="stratbar" id="stratbar"></div>
     <div class="sub" id="sdesc"></div>
@@ -108,6 +125,7 @@ tr.DOWN td:first-child{box-shadow:inset 3px 0 var(--down)}
       <span class="grow"></span>
       <span class="sub" id="meta"></span>
     </div>
+    <div id="sectors"></div>
     <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table>
       <div class="empty" id="empty">載入中…</div></div>
     <div id="funnel" class="sub" style="margin-top:10px"></div>
@@ -384,12 +402,64 @@ const STRATS = [
         {stage: "沒有起跌訊號", ok: sig.length > 0, gap: 0.5, actual: "無", need: "死叉／長黑／投信連賣", tags: sig.join("、")}];
     },
     status: () => "DOWN", plan: planShort,
-    cols: [["tags", "訊號", (m, ch) => ch.at(-1).tags || ""], ["d_ma60", "離季線%", m => m.d_ma60, "pct"], ["body", "實體%", m => m.body, "pct"],
+    cols: [["tags", "訊號", (m, ch) => ch.at(-1).tags || "", "l"], ["d_ma60", "離季線%", m => m.d_ma60, "pct"], ["body", "實體%", m => m.body, "pct"],
       ["vol_x20", "量倍(20日)"], ["trust_streak", "投信連買賣", m => m.trust_streak, "signed"]],
     lines: () => [], statuses: {DOWN: "起跌"},
   },
 ];
+// ---- 工具檢視: 多策略共振 / 觀察清單 (不是選股法，彙整其他策略的結果) ----
+const NAME = id => SBYID[id]?.name || id;
+const hitsUp = m => (m._hits || []).filter(id => SBYID[id].dir === "up");
+const hitsDown = m => (m._hits || []).filter(id => SBYID[id].dir === "down");
+STRATS.push({
+  id: "combo", name: "多策略共振", dir: "mix", view: true,
+  desc: "同時符合好幾個策略的股票（各策略用你目前存的條件）。訊號重疊越多越強，標的很多時從這裡開始挑。",
+  params: [["min_count", "至少符合", "個策略", 1, 2], ["dir_mode", "方向", "1=只算起漲 -1=只算起跌 0=都算", 1, 1]],
+  checks: (m, P) => {
+    const n = P.dir_mode > 0 ? hitsUp(m).length : P.dir_mode < 0 ? hitsDown(m).length : (m._hits || []).length;
+    return [{stage: "符合策略數不足", ok: n >= P.min_count, gap: Math.max(0, P.min_count - n) / P.min_count, actual: n + " 個", need: "≥ " + P.min_count + " 個"}];
+  },
+  status: m => { const u = hitsUp(m).length, d = hitsDown(m).length; return u && d ? "MIX" : d > u ? "DOWN" : "UP"; },
+  plan: (m, st) => st === "DOWN" ? planShort(m) : planLong(m),
+  cols: [["n_hits", "符合數", m => (m._hits || []).length], ["hits_up", "起漲策略", m => hitsUp(m).map(NAME).join("、"), "l"],
+    ["hits_down", "起跌策略", m => hitsDown(m).map(NAME).join("、"), "l"], ["vol_x20", "量倍(20日)"]],
+  lines: () => [], statuses: {UP: "偏多", DOWN: "偏空", MIX: "多空並存"},
+});
+STRATS.push({
+  id: "watch", name: "★ 觀察清單", dir: "mix", view: true,
+  desc: "在任何表格按 ☆ 加入。清單存在這台裝置的瀏覽器裡，每天自動顯示這些股票今天符合哪些策略、加入後漲跌多少。",
+  params: [],
+  checks: m => [{stage: "不在觀察清單", ok: !!WATCH[m.code]}],
+  status: () => "STAR", plan: (m) => planLong(m),
+  cols: [["hits_now", "今天符合", m => (m._hits || []).map(NAME).join("、"), "l"], ["w_date", "加入日", m => WATCH[m.code]?.date, "l"],
+    ["w_price", "加入時價", m => WATCH[m.code]?.price], ["w_gain", "加入後%", m => WATCH[m.code]?.price ? m.close / WATCH[m.code].price - 1 : null, "pct"],
+    ["d_ma20", "離20日線%", m => m.d_ma20, "pct"], ["vol_x20", "量倍(20日)"]],
+  lines: m => WATCH[m.code]?.price ? [["加入時價", WATCH[m.code].price, "#e0a100"]] : [], statuses: {STAR: "觀察中"},
+});
 const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
+
+// ---- 觀察清單 (localStorage) ----
+let WATCH = {};
+try { WATCH = JSON.parse(store.get("bo_watch", "{}")) || {}; } catch { WATCH = {}; }
+function toggleWatch(code) {
+  if (WATCH[code]) delete WATCH[code];
+  else { const m = stocks.find(x => x.code === code); WATCH[code] = {date: current?.date || "", price: m?.close ?? null, name: m?.name || ""}; }
+  store.set("bo_watch", JSON.stringify(WATCH));
+  if (S.id === "watch") compute(); else render();
+}
+
+// ---- 每檔股票符合哪些策略 (共振用；各策略用目前存的條件) ----
+function paramsFor(s) {
+  if (s === S) return P;
+  const d = defaultsFor(s);
+  try { return {...d, ...JSON.parse(store.get(s.id === "qm" ? "bo_params" : "bo_params_" + s.id, "{}"))}; } catch { return d; }
+}
+function evalAll() {
+  const newFmt = stocks.length && "chg" in stocks[0];
+  const hasChips = stocks.some(m => m.trust_streak != null);
+  const list = STRATS.filter(s => !s.view && (newFmt || s.id === "qm") && (s.needs !== "chips" || hasChips)).map(s => [s, paramsFor(s)]);
+  for (const m of stocks) m._hits = list.filter(([s, ps]) => s.checks(m, ps).every(c => c.ok)).map(([s]) => s.id);
+}
 
 // ======================================================================
 // 狀態
@@ -416,7 +486,8 @@ function saveParams() { store.set(S.id === "qm" ? "bo_params" : "bo_params_" + S
 function buildStratBar() {
   const btn = s => `<button class="sbtn ${s.dir} ${s === S ? "on" : ""}" data-id="${s.id}">${esc(s.name)}</button>`;
   $("#stratbar").innerHTML = `<span class="grp">起漲</span>${STRATS.filter(s => s.dir === "up").map(btn).join("")}` +
-    `<span class="grp">起跌</span>${STRATS.filter(s => s.dir === "down").map(btn).join("")}`;
+    `<span class="grp">起跌</span>${STRATS.filter(s => s.dir === "down").map(btn).join("")}` +
+    `<span class="grp">工具</span>${STRATS.filter(s => s.view).map(btn).join("")}`;
   document.querySelectorAll(".sbtn").forEach(b => b.onclick = () => selectStrategy(b.dataset.id));
   $("#sdesc").textContent = S.desc;
 }
@@ -427,6 +498,7 @@ function selectStrategy(id) {
 }
 function buildParamInputs() {
   $("#pname").textContent = S.name;
+  $("#pcard").style.display = S.params.length ? "" : "none";
   $("#pgrid").innerHTML = S.params.map(([k, label, hint]) =>
     `<label><span>${esc(label)}<small>${esc(hint)}</small></span><input type="number" step="any" data-k="${k}"></label>`).join("");
   document.querySelectorAll("#pgrid input").forEach(inp => inp.oninput = () => {
@@ -458,12 +530,15 @@ function makeRow(m, st, checks) {
     entry: +entry.toFixed(2), stop: +stop.toFixed(2), risk: +risk.toFixed(2),
     risk_ok: risk <= m.adr * (P.max_risk_vs_adr ?? 1), rs: m.rs, turn: m.turnover20, vol_x20: m.vol_x20, m};
   for (const [k, , get] of S.cols) r[k] = get ? get(m, checks) : m[k];
+  const others = (m._hits || []).filter(id => id !== S.id);
+  r.n_other = others.length; r.other_names = others.map(NAME).join("、");
   return r;
 }
 function compute() {
   rows = []; near = [];
   if (!stocks.length) { $("#funnel").textContent = ""; render(); return; }
-  if (S.id !== "qm" && !("chg" in stocks[0])) {
+  evalAll();
+  if (S.id !== "qm" && S.id !== "watch" && !("chg" in stocks[0])) {
     $("#funnel").innerHTML = `<span class="warn">這天的資料是舊版</span>，還沒有「${esc(S.name)}」需要的指標；下次掃描（或按「重新掃描」）之後就會有。`;
     render(); return;
   }
@@ -479,11 +554,23 @@ function compute() {
     const failed = ch.filter(c => !c.ok);
     if (!failed.length) { rows.push(makeRow(m, S.status(m, P), ch)); continue; }
     drop.set(failed[0].stage, (drop.get(failed[0].stage) || 0) + 1);
-    if (failed.length === 1 && !failed[0].hard && failed[0].gap < 9) near.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
+    if (!S.view && failed.length === 1 && !failed[0].hard && failed[0].gap < 9) near.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
   }
-  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, WATCH: 1};
-  rows.sort((a, b) => (pri[a.status] - pri[b.status]) || ((b.vol_x20 || 0) - (a.vol_x20 || 0)));
+  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, WATCH: 1};
+  rows.sort((a, b) => (pri[a.status] - pri[b.status]) || ((b.n_hits || 0) - (a.n_hits || 0)) || ((b.vol_x20 || 0) - (a.vol_x20 || 0)));
   near.sort((a, b) => a.miss.gap - b.miss.gap); near = near.slice(0, 10);
+  renderMarket();
+  if (S.id === "combo") {
+    const cnt = {}; stocks.forEach(m => { const n = (m._hits || []).length; if (n) cnt[Math.min(n, 4)] = (cnt[Math.min(n, 4)] || 0) + 1; });
+    $("#funnel").innerHTML = `<b>符合策略數分布</b>　` + [1, 2, 3, 4].map(n => `${n === 4 ? "4 個以上" : n + " 個"}：${cnt[n] || 0} 檔`).join("　");
+    render(); return;
+  }
+  if (S.id === "watch") {
+    const codes = Object.keys(WATCH), miss = codes.filter(c => !stocks.some(m => m.code === c));
+    $("#funnel").innerHTML = codes.length ? `觀察清單 ${codes.length} 檔` + (miss.length ? `，其中 ${miss.length} 檔不在今天的可篩選範圍（成交值或股價太低）：${miss.map(c => esc(c + " " + (WATCH[c].name || ""))).join("、")}` : "")
+      : "觀察清單是空的：在任何策略的表格裡按代號左邊的 ☆ 加入。";
+    render(); return;
+  }
   let left = stocks.length;
   $("#funnel").innerHTML = `<b>篩選漏斗</b>　可篩選 ${stocks.length} 檔` + (order || []).map(s => {
     const d = drop.get(s) || 0; left -= d;
@@ -496,10 +583,11 @@ function compute() {
 // 表格
 // ======================================================================
 function allCols() {
-  return [["status", "狀態", null, "l"], ["code", "代號", null, "l"], ["name", "名稱", null, "l"], ["industry", "產業", null, "l"],
-    ["close", "收盤"], ["chg", "漲跌%", null, "pct"], ["entry", S.dir === "down" ? "參考價" : "進場"], ["stop", S.dir === "down" ? "停損(空)" : "停損"],
+  const lbl = S.dir === "down" ? ["參考價", "停損(空)"] : ["進場", "停損"];
+  return [["star", "★", null, "star"], ["status", "狀態", null, "l"], ["code", "代號", null, "l"], ["name", "名稱", null, "l"], ["industry", "產業", null, "l"],
+    ["close", "收盤"], ["chg", "漲跌%", null, "pct"], ["entry", lbl[0]], ["stop", lbl[1]],
     ["risk", "停損%"], ["lots", "張數"], ...S.cols.filter(c => c[0] !== "chg").map(([k, l, , f]) => [k, l, null, f]),
-    ["rs", "RS", null, "pct0"], ["turn", "均成交值(億)", null, "yi"]];
+    ...(S.view ? [] : [["n_other", "共振", null, "combo"]]), ["rs", "RS", null, "pct0"], ["turn", "均成交值(億)", null, "yi"]];
 }
 function sizeRows() {
   const acct = +$("#acct").value || 0, risk = (+$("#risk").value || 0) / 100;
@@ -536,7 +624,9 @@ function render() {
   $("#tbl tbody").innerHTML = r.map(x => `<tr class="${x.status} ${x.code === selected ? "sel" : ""}" data-code="${esc(x.code)}">` +
     cols.map(([k, , , f]) => {
       let v;
-      if (k === "status") v = badge(x.status);
+      if (k === "star") v = `<span class="star ${WATCH[x.code] ? "on" : ""}" data-star="${esc(x.code)}" title="加入/移出觀察清單">${WATCH[x.code] ? "★" : "☆"}</span>`;
+      else if (f === "combo") v = x.n_other ? `<span title="也符合：${esc(x.other_names)}"><b>+${x.n_other}</b></span>` : "";
+      else if (k === "status") v = badge(x.status);
       else if (k === "risk" && x.risk_ok === false) v = `<span class="bad" title="停損距離大於 ADR">${cell(x[k])}</span>`;
       else if (f === "yi") v = cell(x[k] / 1e8);
       else v = cell(x[k], f === "l" ? null : f);
@@ -544,12 +634,56 @@ function render() {
     }).join("") + "</tr>").join("");
   const has = stocks.length > 0;
   $("#empty").style.display = r.length ? "none" : "block";
-  $("#empty").textContent = !has && S.id !== "qm" ? "這天的資料沒有個股指標（只保留最近 20 天），請選較新的日期。" :
+  $("#empty").textContent = S.id === "watch" && !Object.keys(WATCH).length ? "觀察清單是空的：在任何策略的表格裡按 ☆ 加入。" :
+    !has && S.id !== "qm" ? "這天的資料沒有個股指標（只保留最近 20 天），請選較新的日期。" :
     has && S.id !== "qm" && !("chg" in stocks[0]) ? "這天的資料是舊版，等下次掃描後才能用這個策略。" :
     rows.length ? "沒有符合篩選的結果" : "這天沒有符合條件的標的";
   document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+  document.querySelectorAll("#tbl [data-star]").forEach(el => el.onclick = e => { e.stopPropagation(); toggleWatch(el.dataset.star); });
+  renderSectors();
   renderNear();
 }
+// ---- 族群統計: 目前入選股依產業計數，點一下只看該產業 ----
+function renderSectors() {
+  const base = rows.filter(x => filter === "ALL" || x.status === filter);
+  const cnt = {};
+  base.forEach(x => { const k = x.industry || "其他"; cnt[k] = (cnt[k] || 0) + 1; });
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const q = $("#q").value.trim();
+  $("#sectors").innerHTML = base.length < 2 ? "" : `<span class="sub">族群：</span>` + top.map(([k, n]) =>
+    `<span class="chip ${q === k ? "on" : ""}" data-ind="${esc(k)}">${esc(k)}<b>${n}</b></span>`).join("");
+  document.querySelectorAll("#sectors .chip").forEach(c => c.onclick = () => {
+    $("#q").value = $("#q").value.trim() === c.dataset.ind ? "" : c.dataset.ind; render();
+  });
+}
+
+// ---- 大盤環境 ----
+function renderMarket() {
+  if (!stocks.length || !("chg" in stocks[0])) { $("#mktCard").style.display = "none"; return; }
+  const n = stocks.length;
+  const adv = stocks.filter(m => m.chg > 0).length, dec = stocks.filter(m => m.chg < 0).length;
+  const a20 = stocks.filter(m => (m.d_ma20 ?? -1) > 0).length / n, a50 = stocks.filter(m => (m.d_ma50 ?? -1) > 0).length / n;
+  const up = stocks.filter(m => hitsUp(m).length).length, down = stocks.filter(m => hitsDown(m).length).length;
+  const idx = current?.market || {};
+  let score = 0, max = 0;
+  const idxTxt = Object.entries(idx).map(([name, x]) => {
+    score += (x.d_ma20 > 0) + (x.d_ma50 > 0); max += 2;
+    const pos = (d, l) => `<span class="${d > 0 ? "pos" : "neg"}">${d > 0 ? "站上" : "跌破"}${l}</span>`;
+    return `<span class="it">${esc(name)} <b>${x.close.toLocaleString()}</b> <span class="${x.chg > 0 ? "pos" : "neg"}">${(x.chg * 100).toFixed(2)}%</span>　${pos(x.d_ma20, "月線")}・${pos(x.d_ma50, "50日線")}</span>`;
+  }).join("");
+  let reg;
+  if (max) reg = score >= max - 1 && a50 >= 0.5 ? "bull" : score <= 1 && a50 < 0.4 ? "bear" : "neutral";
+  else reg = a50 >= 0.6 ? "bull" : a50 <= 0.4 ? "bear" : "neutral";
+  const label = {bull: "偏多", neutral: "中性", bear: "偏空"}[reg];
+  const hint = {bull: "可正常操作，優先做共振與主流族群", neutral: "精選少數標的、部位放小", bear: "少做或觀望，先用起跌清單檢查持股"}[reg];
+  $("#mkt").innerHTML = `<span class="reg ${reg}">大盤${label}</span>${idxTxt || '<span class="hint">（這次沒有指數資料，只看個股廣度）</span>'}
+    <span class="it">上漲 <b class="pos">${adv}</b>／下跌 <b class="neg">${dec}</b></span>
+    <span class="it">站上月線 <b>${(a20 * 100).toFixed(0)}%</b>・站上50日線 <b>${(a50 * 100).toFixed(0)}%</b></span>
+    <span class="it">起漲訊號 <b class="pos">${up}</b> 檔／起跌訊號 <b class="neg">${down}</b> 檔</span>
+    <span class="hint">${hint}</span>`;
+  $("#mktCard").style.display = "";
+}
+
 function renderNear() {
   const box = $("#nearCard");
   if (!near.length) { box.style.display = "none"; return; }
@@ -608,7 +742,7 @@ $("#q").oninput = render;
 $("#okOnly").onchange = render;
 $("#csv").onclick = () => {
   const r = visible(), cols = allCols();
-  const val = (x, k, f) => k === "status" ? (S.statuses[x.status] || x.status) : f === "yi" ? (x[k] / 1e8).toFixed(2) :
+  const val = (x, k, f) => k === "star" ? (WATCH[x.code] ? "★" : "") : k === "status" ? (S.statuses[x.status] || x.status) : f === "yi" ? (x[k] / 1e8).toFixed(2) :
     (f === "pct" || f === "pct0") && typeof x[k] === "number" ? (x[k] * 100).toFixed(2) : x[k];
   const csv = "﻿" + [cols.map(c => c[1]).join(","),
     ...r.map(x => cols.map(([k, , , f]) => `"${String(val(x, k, f) ?? "").replace(/"/g, '""')}"`).join(","))].join("\n");
@@ -653,13 +787,10 @@ async function showChart(code) {
     kv.push([l.replace("%", ""), v == null ? "—" : (f === "pct" || f === "pct0") ? (v * 100).toFixed(1) + "%" : f === "bool" ? (v ? "是" : "否") : v]);
   }
   $("#cKv").innerHTML = kv.map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("") +
-    ` <a href="https://tw.tradingview.com/chart/?symbol=${encodeURIComponent(i.code)}" target="_blank" rel="noopener">TradingView ↗</a>`;
+    ` <a href="https://tw.tradingview.com/chart/?symbol=${i.m?.market === "TWO" ? "TPEX" : "TWSE"}%3A${encodeURIComponent(i.code)}" target="_blank" rel="noopener">TradingView ↗</a>`;
   const lines = [...S.lines(i.m), ["停損", i.stop, S.dir === "down" ? "#22915a" : "#d93838"]].filter(l => l[1] != null);
   $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
-  if (!resp.ok) {
-    $("#chart").innerHTML = `<div class="empty">${isLatest ? "這檔沒有預先產生 K 線圖（每天只產生較接近各策略條件的約 200 檔），請點上方 TradingView。" : "歷史日期只保留表格，K 線圖只有最新一天。"}</div>`;
-    chart = null; maS = {}; return;
-  }
+  if (!resp.ok) { chart = null; maS = {}; showTradingView(i); return; }
   const j = await resp.json();
   if (!chart) { $("#chart").innerHTML = ""; initChart(); }
   candle.setData(j.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
@@ -668,6 +799,34 @@ async function showChart(code) {
   priceLines.forEach(p => candle.removePriceLine(p));
   priceLines = lines.map(([title, price, color]) => candle.createPriceLine({price, color, lineStyle: 2, lineWidth: 1, title}));
   chart.timeScale().fitContent();
+  $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
+// 沒有預存 K 線圖時，改嵌入 TradingView 的圖 (看不到盤整高點/停損線)
+let tvLoading = null;
+function loadTV() {
+  if (window.TradingView) return Promise.resolve();
+  return tvLoading ||= new Promise((ok, fail) => {
+    const sc = document.createElement("script");
+    sc.src = "https://s3.tradingview.com/tv.js"; sc.onload = ok; sc.onerror = fail;
+    document.head.appendChild(sc);
+  });
+}
+async function showTradingView(i) {
+  const ex = (i.m?.market === "TWO") ? "TPEX" : "TWSE";
+  $("#lineLegend").innerHTML = `<span>（TradingView 圖，未標盤整高點與停損線）</span>`;
+  $("#chart").innerHTML = '<div id="tvc" style="height:100%"></div>';
+  try {
+    await loadTV();
+    new TradingView.widget({
+      container_id: "tvc", autosize: true, symbol: `${ex}:${i.code}`, interval: "D", timezone: "Asia/Taipei",
+      theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light", style: "1", locale: "zh_TW",
+      hide_side_toolbar: true, allow_symbol_change: true, withdateranges: true, range: "6M",
+      studies: ["MASimple@tv-basicstudies", "Volume@tv-basicstudies"],
+    });
+  } catch {
+    $("#chart").innerHTML = '<div class="empty">TradingView 圖載入失敗，請點上方 TradingView 連結。</div>';
+  }
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 
