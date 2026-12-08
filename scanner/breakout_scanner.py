@@ -265,7 +265,14 @@ def extra_metrics(df: pd.DataFrame) -> dict:
         "vol_x20": r(float(v.iloc[-1]) / vol20, 2) if vol20 else None,
         "vol_up": bool(v.iloc[-1] > v.iloc[-2]),
         "high_today": r(h.iloc[-1], 2),
+        "high3": r(h.iloc[-3:].max(), 2),                              # 近 3 日高點 (放空停損用)
     }
+    # 連續收在 50 日線之下幾天 (0 = 今天在線上)；用來判斷「剛跌破」
+    if n >= 60:
+        below = (c < c.rolling(50).mean()).iloc[-60:].values[::-1]
+        out["below50_days"] = int(next((i for i, b in enumerate(below) if not b), len(below)))
+    else:
+        out["below50_days"] = None
     # --- 均線位置 (收盤相對均線) 與斜率 ---
     for k in (10, 20, 50, 60, 150, 200):
         out[f"d_ma{k}"] = r(ratio(close, mas[k]))
