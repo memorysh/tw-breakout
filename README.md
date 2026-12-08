@@ -1,4 +1,4 @@
-# 台股突破型態掃描（GitHub Actions + Pages）
+# 型態掃描（GitHub Actions + Pages）
 
 每個交易日 18:30（台北）GitHub 自動掃描全市場上市櫃股票，結果發佈成網頁，手機電腦都能看。
 
