@@ -26,6 +26,7 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(__file__))
 import breakout_scanner as bs  # noqa: E402
 import tw_data  # noqa: E402
+import sectors  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -34,8 +35,7 @@ MIN_VALID = int(os.getenv("MIN_VALID", 300))
 FLOOR_PRICE = 5            # 網頁可篩選範圍的最低股價
 FLOOR_TURNOVER = 1e7       # 網頁可篩選範圍的最低 20 日均成交值 (1000 萬)
 INSTI_DAYS = 5              # 抓近幾個交易日的法人買賣超
-MAX_CHARTS = 80
-MAX_EXTRA_CHARTS = 120     # 其他策略訊號股再多產生幾檔 K 線圖
+CHART_DIR = os.getenv("CHART_DIR", os.path.join(ROOT, "chart_out"))   # 全部個股 K 線圖 (推到 charts 分支)
 FULL_DAYS = 20             # 最近幾天的歷史保留全部股票指標 (網頁可改條件)            # 每天最多產生幾檔 K 線圖 (其餘連到 TradingView)   # 有效下載檔數低於此值視為 Yahoo 被擋，不覆蓋結果
 
 
@@ -63,12 +63,12 @@ def chart_json(df: pd.DataFrame) -> dict:
     }
 
 
-def market_index() -> dict:
+def market_index(data: dict | None = None, uni: pd.DataFrame | None = None) -> dict:
     """加權指數 ^TWII、櫃買指數 ^TWOII 的位置 (相對 20/50/200 日線)。失敗回傳 {}，不影響掃描。"""
-    if os.getenv("SKIP_TW_DATA") == "1":
-        return {}
     out = {}
     try:
+        if os.getenv("SKIP_TW_DATA") == "1":
+            raise RuntimeError("測試模式略過下載")
         import yfinance as yf
         raw = yf.download(["^TWII", "^TWOII"], period="1y", group_by="ticker", auto_adjust=True, progress=False)
         for sym, name in (("^TWII", "加權"), ("^TWOII", "櫃買")):
@@ -89,6 +89,20 @@ def market_index() -> dict:
                 print(f"  [index] {sym} 失敗: {e}", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"  [index] 指數下載失敗: {e}", flush=True)
+    # 備援: Yahoo 沒有櫃買指數時，用上櫃股票自己算等權指數 (名稱標明「等權」)
+    if "櫃買" not in out and data and uni is not None:
+        try:
+            codes = [c for c in uni.loc[uni["market"] == "TWO", "code"] if c in data]
+            ref = max(data.values(), key=len).index[-260:]
+            ret = pd.DataFrame({c: data[c]["Close"] for c in codes}).reindex(ref).pct_change(fill_method=None).clip(-0.11, 0.11)
+            c = 100 * (1 + ret.mean(axis=1, skipna=True).fillna(0)).cumprod()
+            ma = lambda n, k=0: float(c.iloc[len(c) - n - k:len(c) - k].mean())  # noqa: E731
+            last = float(c.iloc[-1])
+            out["櫃買(等權)"] = {"date": str(c.index[-1].date()), "close": round(last, 2), "chg": round(last / float(c.iloc[-2]) - 1, 4),
+                               "d_ma20": round(last / ma(20) - 1, 4), "d_ma50": round(last / ma(50) - 1, 4), "d_ma200": None,
+                               "ma20_up": bool(ma(20) > ma(20, 5)), "ma50_up": bool(ma(50) > ma(50, 5))}
+        except Exception as e:  # noqa: BLE001
+            print(f"  [index] 櫃買等權備援失敗: {e}", flush=True)
     print(f"  大盤指數: {list(out)}", flush=True)
     return out
 
@@ -165,6 +179,9 @@ def main() -> int:
         m["rev_yoy"], m["rev_mom"] = rv.get("rev_yoy"), rv.get("rev_mom")
     rev_month = next((v["rev_month"] for v in rev.values() if v.get("rev_month")), None)
 
+    sector_list = sectors.sector_stats(stocks, data, cfg.get("themes"))
+    print(f"  類股/族群 {len(sector_list)} 個", flush=True)
+
     cols = list(stocks[0].keys()) if stocks else []
     print(f"  網頁可篩選股票 {len(stocks)} 檔", flush=True)
 
@@ -175,7 +192,9 @@ def main() -> int:
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
         "funnel": funnel,
-        "market": market_index(),
+        "market": market_index(data, uni),
+        "sectors": sector_list,
+        "sector_dates": sectors.sector_dates(data),
         "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": INSTI_DAYS},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
@@ -187,30 +206,16 @@ def main() -> int:
     write_json(os.path.join(DATA, "latest.json"), payload)
 
     # 日K圖: 每天覆蓋
-    cdir = os.path.join(DATA, "charts")
-    shutil.rmtree(cdir, ignore_errors=True)
-    chart_codes = {r["code"] for r in rows}
-    loose = sorted((m for m in stocks if m["adr"] >= 2 and m["base_days"] >= 1 and m["depth"] <= 0.45
-                    and m["prior_gain"] >= 0.25 and m["ma_ok"] and m["dist"] <= 0.15),
-                   key=lambda m: -m["rs"])
-    for m in loose:
-        if len(chart_codes) >= MAX_CHARTS:
-            break
-        chart_codes.add(m["code"])
-    # 其他策略常見的訊號股: 放量大漲大跌、突破/跌破 100 日盤整、擠壓剛釋放、均線糾結
-    def notable(m):
-        g = lambda k: m.get(k)  # noqa: E731
-        return ((g("vol_x20") or 0) >= 2 and abs(g("chg") or 0) >= 0.04) \
-            or (g("d_rng100_hi") or -1) > 0 or (g("d_rng100_lo") or 1) < 0 \
-            or (g("sq_prev") and not g("sq_now")) or (g("ma_spread_prev") or 1) <= 0.03 \
-            or (g("pp_vol_ratio") or 0) >= 1 and (g("chg") or 0) > 0 and abs(g("d_ma10") or 1) <= 0.03 \
-            or (g("trust_streak") or 0) >= 3
-    extra = sorted((m for m in stocks if m["code"] not in chart_codes and notable(m)), key=lambda m: -m["turnover20"])
-    for m in extra[:MAX_EXTRA_CHARTS]:
-        chart_codes.add(m["code"])
+    # K 線圖: 網頁上所有可篩選的股票都產生，寫到 CHART_DIR (不進 main 分支)，
+    # 由 workflow 推到獨立的 charts 分支 (每天覆蓋、不留歷史)，網頁從 raw.githubusercontent.com 讀取。
+    shutil.rmtree(os.path.join(DATA, "charts"), ignore_errors=True)    # 舊版放在 docs 的圖一併清掉
+    shutil.rmtree(CHART_DIR, ignore_errors=True)
+    os.makedirs(CHART_DIR, exist_ok=True)
+    chart_codes = {m["code"] for m in stocks} | {r["code"] for r in rows}
     for code in chart_codes:
-        write_json(os.path.join(cdir, f"{code}.json"), chart_json(data[code]))
-    print(f"  K線圖 {len(chart_codes)} 檔", flush=True)
+        write_json(os.path.join(CHART_DIR, f"{code}.json"), chart_json(data[code]))
+    write_json(os.path.join(CHART_DIR, "_meta.json"), {"date": last_bar.isoformat(), "count": len(chart_codes)})
+    print(f"  K線圖 {len(chart_codes)} 檔 → {CHART_DIR}", flush=True)
 
     # 歷史清單 + 清除過舊
     hdir = os.path.join(DATA, "history")
@@ -226,6 +231,8 @@ def main() -> int:
             j = json.load(fh)
         if "stocks" in j:
             j.pop("stocks"); j.pop("stock_cols", None)
+            for g in j.get("sectors", []):
+                g.pop("series", None)
             write_json(fp, j)
     idx = []
     for f in reversed(files):
