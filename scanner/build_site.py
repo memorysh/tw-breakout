@@ -63,6 +63,36 @@ def chart_json(df: pd.DataFrame) -> dict:
     }
 
 
+def market_index() -> dict:
+    """加權指數 ^TWII、櫃買指數 ^TWOII 的位置 (相對 20/50/200 日線)。失敗回傳 {}，不影響掃描。"""
+    if os.getenv("SKIP_TW_DATA") == "1":
+        return {}
+    out = {}
+    try:
+        import yfinance as yf
+        raw = yf.download(["^TWII", "^TWOII"], period="1y", group_by="ticker", auto_adjust=True, progress=False)
+        for sym, name in (("^TWII", "加權"), ("^TWOII", "櫃買")):
+            try:
+                c = raw[sym]["Close"].dropna()
+                if len(c) < 60:
+                    continue
+                ma = lambda n, k=0: float(c.iloc[len(c) - n - k:len(c) - k].mean())  # noqa: E731
+                last = float(c.iloc[-1])
+                out[name] = {
+                    "date": str(c.index[-1].date()), "close": round(last, 2),
+                    "chg": round(last / float(c.iloc[-2]) - 1, 4),
+                    "d_ma20": round(last / ma(20) - 1, 4), "d_ma50": round(last / ma(50) - 1, 4),
+                    "d_ma200": round(last / ma(200) - 1, 4) if len(c) >= 200 else None,
+                    "ma20_up": bool(ma(20) > ma(20, 5)), "ma50_up": bool(ma(50) > ma(50, 5)),
+                }
+            except Exception as e:  # noqa: BLE001
+                print(f"  [index] {sym} 失敗: {e}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"  [index] 指數下載失敗: {e}", flush=True)
+    print(f"  大盤指數: {list(out)}", flush=True)
+    return out
+
+
 def write_json(path: str, obj) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -108,6 +138,7 @@ def main() -> int:
         m["code"] = code
         m["name"] = str(info.loc[code, "name"]) if code in info.index else ""
         m["industry"] = str(info.loc[code, "industry"]) if code in info.index else ""
+        m["market"] = str(info.loc[code, "market"]) if code in info.index else ""
         stocks.append(m)
     # --- 籌碼與營收 (best-effort) ---
     if os.getenv("SKIP_TW_DATA") != "1":
@@ -144,6 +175,7 @@ def main() -> int:
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
         "funnel": funnel,
+        "market": market_index(),
         "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": INSTI_DAYS},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
