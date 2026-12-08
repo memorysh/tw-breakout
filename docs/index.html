@@ -104,6 +104,12 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
 .reg.bull{background:var(--trig);color:var(--up)}.reg.bear{background:rgba(34,145,90,.14);color:var(--down)}.reg.neutral{background:var(--line);color:var(--ink)}
 .mkt .it b{font-weight:600}
 .mkt .hint{color:var(--muted)}
+.kind{font-size:10.5px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 4px;margin-left:4px}
+.tag{display:inline-block;font-size:11px;border-radius:9px;padding:0 6px;margin:1px 2px 1px 0;white-space:nowrap}
+.tag.up{background:var(--trig);color:var(--up)}.tag.down{background:rgba(34,145,90,.14);color:var(--down)}
+.badge.NEUTRAL{background:var(--line);color:var(--muted)}
+#members{margin-top:12px}
+#members h3{font-size:13.5px;margin:0 0 6px}
 </style>
 </head>
 <body>
@@ -165,8 +171,9 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
   <div class="card" id="chartCard">
     <div id="chartHead"><h2 id="cTitle"></h2><div class="kv" id="cKv"></div></div>
     <div id="chart"></div>
-    <div class="legend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span>
+    <div class="legend"><span id="maLegend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span></span>
       <span id="lineLegend"></span></div>
+    <div id="members"></div>
   </div>
 </main>
 <div class="foot">僅為技術型態篩選工具，非投資建議。台股放空有融券與平盤下限制，「起跌」清單主要用於持股出場、避開地雷。盤中突破請搭配券商到價提醒 / 觸價單；處置股、開盤鎖漲停者請自行排除。帳戶資金只存在這台裝置的瀏覽器裡。</div>
@@ -446,6 +453,17 @@ STRATS.push({
     ["d_ma20", "離20日線%", m => m.d_ma20, "pct"], ["vol_x20", "量倍(20日)"]],
   lines: m => WATCH[m.code]?.price ? [["加入時價", WATCH[m.code].price, "#e0a100"]] : [], statuses: {STAR: "觀察中"},
 });
+STRATS.push({
+  id: "sector", name: "類股訊號", dir: "mix", view: true, sectorView: true,
+  desc: "把同產業（或 config.json 自訂題材）的股票合成等權類股指數，看廣度翻轉、指數突破、RS 排名變化、資金流入、個股訊號集中、法人進出。符合越多項越強。",
+  params: [["br_hi", "廣度翻多：現在站上月線 ≥ %", "", 100, 0.6], ["br_lo", "　且 5 天前 ≤ %", "", 100, 0.4],
+    ["rank_up", "RS 排名 5 天內上升 ≥", "百分位", 100, 0.25], ["flow", "資金比重 ≥ 倍", "近5日 / 近20日", 1, 1.2],
+    ["min_sig", "個股訊號 ≥", "檔（且 ≥ 成員 15%）", 1, 3], ["spread", "類股均線糾結 ≤ %", "5/10/20/60 日", 100, 0.03],
+    ["min_score", "至少符合", "個訊號才標示", 1, 2], ["min_n", "成員至少", "檔", 1, 3],
+    ["show_theme", "顯示", "1=產業+題材 2=只看題材 0=只看產業", 1, 1]],
+  checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
+  statuses: {UP: "類股起漲", DOWN: "類股起跌", NEUTRAL: "中性"},
+});
 const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
 
 // ---- 觀察清單 (localStorage) ----
@@ -503,7 +521,7 @@ function buildStratBar() {
 }
 function selectStrategy(id) {
   S = SBYID[id]; store.set("bo_strategy", id);
-  filter = "ALL"; sortKey = null; selected = null; $("#chartCard").style.display = "none";
+  filter = "ALL"; sortKey = null; selected = null; selSector = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = "";
   buildStratBar(); buildParamInputs(); loadParams(); fillParamInputs(); compute();
 }
 function buildParamInputs() {
@@ -548,6 +566,7 @@ function compute() {
   rows = []; near = [];
   if (!stocks.length) { $("#funnel").textContent = ""; render(); return; }
   evalAll();
+  if (S.sectorView) { renderMarket(); computeSectors(); return; }
   if (S.id !== "qm" && S.id !== "watch" && !("chg" in stocks[0])) {
     $("#funnel").innerHTML = `<span class="warn">這天的資料是舊版</span>，還沒有「${esc(S.name)}」需要的指標；下次掃描（或按「重新掃描」）之後就會有。`;
     render(); return;
@@ -620,6 +639,7 @@ function badge(st) {
   return `<span class="badge ${st}">${esc(label)}</span>`;
 }
 function render() {
+  if (S.sectorView) return renderSectorTable();
   sizeRows();
   const cols = allCols();
   // 狀態分頁
@@ -653,6 +673,146 @@ function render() {
   renderSectors();
   renderNear();
 }
+// ======================================================================
+// 類股訊號
+// ======================================================================
+let sectorRows = [], selSector = null;
+function pctRank(vals) {                     // 值 → 百分位 (0~1)，null 不排
+  const v = vals.filter(x => x != null).sort((a, b) => a - b);
+  return x => x == null || v.length < 2 ? null : v.filter(y => y < x).length / (v.length - 1);
+}
+function computeSectors() {
+  const G0 = current?.sectors || [];
+  if (!G0.length) {
+    sectorRows = [];
+    $("#funnel").innerHTML = `<span class="warn">這天的資料還沒有類股指標</span>；下次掃描（或按「重新掃描」）之後就會有。`;
+    renderSectorTable(); return;
+  }
+  const G = G0.filter(g => g.n >= P.min_n && (P.show_theme >= 2 ? g.kind === "題材" : P.show_theme <= 0 ? g.kind === "產業" : true));
+  const rNow = pctRank(G.map(g => g.ret20)), rPrev = pctRank(G.map(g => g.ret20_prev)), r60 = pctRank(G.map(g => g.ret60));
+  const byCode = Object.fromEntries(stocks.map(m => [m.code, m]));
+  sectorRows = G.map(g => {
+    const mem = g.codes.map(c => byCode[c]).filter(Boolean);
+    const upSig = mem.filter(m => hitsUp(m).length).length, dnSig = mem.filter(m => hitsDown(m).length).length;
+    const sigNeed = Math.max(P.min_sig, Math.ceil(g.n * 0.15));
+    const rank = rNow(g.ret20), rankPrev = rPrev(g.ret20_prev);
+    const rchg = rank != null && rankPrev != null ? rank - rankPrev : null;
+    const inst = (g.trust_lots ?? 0) + (g.foreign_lots ?? 0);
+    const up = [], dn = [];
+    if (g.breadth20 >= P.br_hi && g.breadth20_prev <= P.br_lo) up.push("廣度翻多");
+    if (g.d_ma20 > 0 && g.hi20) up.push(g.hi60 ? "創60日新高" : "創20日新高");
+    if (g.ma_spread_prev != null && g.ma_spread_prev <= P.spread && g.chg >= 0.01 && g.d_ma20 > 0) up.push("均線糾結突破");
+    if (rchg != null && rchg >= P.rank_up) up.push("RS轉強");
+    if (g.flow >= P.flow && g.ret5 > 0) up.push("資金流入");
+    if (upSig >= sigNeed) up.push(`個股訊號 ${upSig} 檔`);
+    if (g.trust_lots != null && inst > 0 && g.trust_buyers > g.trust_sellers) up.push("法人買超");
+    if (g.breadth20 <= 1 - P.br_hi && g.breadth20_prev >= 1 - P.br_lo) dn.push("廣度翻空");
+    if (g.d_ma20 < 0 && g.lo20) dn.push(g.lo60 ? "創60日新低" : "創20日新低");
+    if (rchg != null && rchg <= -P.rank_up) dn.push("RS轉弱");
+    if (g.flow >= P.flow && g.ret5 < 0) dn.push("放量下跌");
+    if (dnSig >= sigNeed) dn.push(`起跌訊號 ${dnSig} 檔`);
+    if (g.trust_lots != null && inst < 0 && g.trust_sellers > g.trust_buyers) dn.push("法人賣超");
+    const status = up.length >= P.min_score && up.length > dn.length ? "UP" : dn.length >= P.min_score && dn.length > up.length ? "DOWN" : "NEUTRAL";
+    return {...g, status, up, dn, upSig, dnSig, rank, rankPrev, rchg, rank60: r60(g.ret60), inst, mem};
+  });
+  const pri = {UP: 0, DOWN: 1, NEUTRAL: 2};
+  sectorRows.sort((a, b) => pri[a.status] - pri[b.status] || (Math.max(b.up.length, b.dn.length) - Math.max(a.up.length, a.dn.length)) || ((b.ret20 ?? -9) - (a.ret20 ?? -9)));
+  const nu = sectorRows.filter(g => g.status === "UP").length, nd = sectorRows.filter(g => g.status === "DOWN").length;
+  $("#funnel").innerHTML = `<b>類股</b>　共 ${sectorRows.length} 個（產業 ${sectorRows.filter(g => g.kind === "產業").length}、題材 ${sectorRows.filter(g => g.kind === "題材").length}）　` +
+    `<span class="pos">類股起漲 ${nu}</span>　<span class="neg">類股起跌 ${nd}</span>　<span class="sub">類股指數為成員等權平均；RS 排名是近 20 日報酬在所有類股中的百分位</span>`;
+  renderSectorTable();
+}
+function sectorVisible() {
+  const q = $("#q").value.trim().toLowerCase();
+  let r = sectorRows.filter(g => (filter === "ALL" || g.status === filter) && (!q || g.name.toLowerCase().includes(q)));
+  if (sortKey) r = [...r].sort((a, b) => { const x = a[sortKey] ?? -Infinity, y = b[sortKey] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); });
+  return r;
+}
+const SECTOR_COLS = [["name", "類股", "l"], ["status", "狀態", "l"], ["tags", "訊號", "l"], ["n", "檔數"], ["chg", "今日%", "pct"],
+  ["ret5", "5日%", "pct"], ["ret20", "20日%", "pct"], ["breadth20", "站上月線"], ["rank", "RS排名"], ["flow", "資金比重"],
+  ["inst", "法人(張)"], ["upSig", "起漲股"], ["dnSig", "起跌股"]];
+function renderSectorTable() {
+  $("#sectors").innerHTML = ""; $("#nearCard").style.display = "none";
+  $("#tabs").innerHTML = ["ALL", "UP", "DOWN"].map(f => `<button class="tab ${filter === f ? "on" : ""}" data-f="${f}">${f === "ALL" ? "全部" : S.statuses[f]} ${f === "ALL" ? sectorRows.length : sectorRows.filter(g => g.status === f).length}</button>`).join("");
+  document.querySelectorAll("#tabs .tab").forEach(b => b.onclick = () => { filter = b.dataset.f; renderSectorTable(); });
+  $("#tbl thead").innerHTML = "<tr>" + SECTOR_COLS.map(([k, t, f]) => `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${t}</th>`).join("") + "</tr>";
+  document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; if (k === "tags") return; sortAsc = sortKey === k ? !sortAsc : false; sortKey = k; renderSectorTable(); });
+  const r = sectorVisible();
+  const pct = v => v == null ? "—" : (v * 100).toFixed(0) + "%";
+  $("#tbl tbody").innerHTML = r.map(g => `<tr class="${g.status === "UP" ? "UP" : g.status === "DOWN" ? "DOWN" : ""} ${g.name === selSector ? "sel" : ""}" data-name="${esc(g.name)}">
+    <td class="l"><b>${esc(g.name)}</b>${g.kind === "題材" ? '<span class="kind">題材</span>' : ""}</td>
+    <td class="l"><span class="badge ${g.status}">${S.statuses[g.status]}</span></td>
+    <td class="l">${g.up.map(t => `<span class="tag up">${esc(t)}</span>`).join("")}${g.dn.map(t => `<span class="tag down">${esc(t)}</span>`).join("")}</td>
+    <td>${g.n}</td><td>${cell(g.chg, "pct")}</td><td>${cell(g.ret5, "pct")}</td><td>${cell(g.ret20, "pct")}</td>
+    <td title="5 天前 ${pct(g.breadth20_prev)}">${pct(g.breadth20)} <span class="sub">← ${pct(g.breadth20_prev)}</span></td>
+    <td title="5 天前 ${pct(g.rankPrev)}">${pct(g.rank)} <span class="sub">${g.rchg == null ? "" : (g.rchg >= 0 ? "▲" : "▼") + Math.abs(g.rchg * 100).toFixed(0)}</span></td>
+    <td>${g.flow == null ? "—" : g.flow.toFixed(2)}</td><td>${g.trust_lots == null ? "—" : cell(g.inst, "signed")}</td>
+    <td>${g.upSig || ""}</td><td>${g.dnSig || ""}</td></tr>`).join("");
+  $("#empty").style.display = r.length ? "none" : "block";
+  $("#empty").textContent = sectorRows.length ? "沒有符合篩選的類股" : "這天沒有類股資料";
+  document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showSector(tr.dataset.name));
+}
+function exportSectors() {
+  const r = sectorVisible();
+  const head = ["類股", "類型", "狀態", "起漲訊號", "起跌訊號", "檔數", "今日%", "5日%", "20日%", "站上月線%", "5天前站上月線%", "RS排名%", "5天前RS排名%", "資金比重", "法人(張)", "起漲股", "起跌股"];
+  const p = v => v == null ? "" : (v * 100).toFixed(2);
+  const lines = r.map(g => [g.name, g.kind, S.statuses[g.status], g.up.join("、"), g.dn.join("、"), g.n, p(g.chg), p(g.ret5), p(g.ret20),
+    p(g.breadth20), p(g.breadth20_prev), p(g.rank), p(g.rankPrev), g.flow ?? "", g.trust_lots == null ? "" : g.inst, g.upSig, g.dnSig]);
+  const csv = "﻿" + [head, ...lines].map(a => a.map(x => `"${String(x ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = `sectors_${current?.date || "data"}.csv`; a.click();
+}
+function showSector(name) {
+  const g = sectorRows.find(x => x.name === name); if (!g) return;
+  selSector = name; selected = null; renderSectorTable();
+  $("#chartCard").style.display = "block";
+  $("#cTitle").textContent = `${g.name}${g.kind === "題材" ? "（題材）" : ""}　類股指數（等權，${g.n} 檔）`;
+  $("#cKv").innerHTML = [["狀態", S.statuses[g.status]], ["20日", cell(g.ret20, "pct0") + "%"], ["60日", cell(g.ret60, "pct0") + "%"],
+    ["離月線", cell(g.d_ma20, "pct0") + "%"], ["離季線", cell(g.d_ma60, "pct0") + "%"], ["站上50日線", ((g.breadth50 ?? 0) * 100).toFixed(0) + "%"]]
+    .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
+  $("#maLegend").style.display = "none";
+  $("#lineLegend").innerHTML = '<span style="color:#2563d9">━ 類股指數</span><span style="color:#f0a020">━ 20日線</span><span style="color:#7b61ff">━ 60日線</span>';
+  // 圖
+  if (chart) { chart.remove(); chart = null; maS = {}; }
+  if (sChart) { sChart.remove(); sChart = null; }
+  $("#chart").innerHTML = "";
+  const dates = current.sector_dates || [];
+  if (g.series && dates.length === g.series.length) {
+    sChart = LightweightCharts.createChart($("#chart"), {autoSize: true, crosshair: {mode: 0}, ...chartTheme()});
+    const pts = g.series.map((v, k) => ({time: dates[k], value: v}));
+    sChart.addAreaSeries({lineColor: "#2563d9", topColor: "rgba(37,99,217,.25)", bottomColor: "rgba(37,99,217,0)", lineWidth: 2}).setData(pts);
+    for (const [n, c] of [[20, "#f0a020"], [60, "#7b61ff"]]) {
+      const ma = []; for (let k = n - 1; k < pts.length; k++) ma.push({time: pts[k].time, value: pts.slice(k - n + 1, k + 1).reduce((s, p) => s + p.value, 0) / n});
+      sChart.addLineSeries({color: c, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false}).setData(ma);
+    }
+    sChart.timeScale().fitContent();
+  } else $("#chart").innerHTML = '<div class="empty">這天沒有類股指數走勢（只保留最近 20 天）。</div>';
+  // 成員: 依 20 日報酬排序
+  const mem = [...g.mem].sort((a, b) => (b.ret_1m ?? -9) - (a.ret_1m ?? -9));
+  $("#members").innerHTML = `<h3>${esc(g.name)} 成員（依近 20 日報酬排序，點一下看個股 K 線）</h3><div class="tablewrap" style="max-height:38vh"><table>
+    <thead><tr><th class="l">★</th><th class="l">代號</th><th class="l">名稱</th><th>收盤</th><th>今日%</th><th>20日%</th><th>RS</th><th>站上月線</th><th>投信連買</th><th class="l">今天符合策略</th></tr></thead><tbody>` +
+    mem.map(m => `<tr data-code="${esc(m.code)}"><td class="l"><span class="star ${WATCH[m.code] ? "on" : ""}" data-star="${esc(m.code)}">${WATCH[m.code] ? "★" : "☆"}</span></td>
+      <td class="l">${esc(m.code)}</td><td class="l">${esc(m.name)}</td><td>${cell(m.close)}</td><td>${cell(m.chg, "pct")}</td><td>${cell(m.ret_1m, "pct")}</td>
+      <td>${cell(m.rs, "pct0")}</td><td>${(m.d_ma20 ?? -1) > 0 ? "✓" : ""}</td><td>${cell(m.trust_streak, "signed")}</td>
+      <td class="l">${(m._hits || []).map(id => `<span class="tag ${SBYID[id].dir === "down" ? "down" : "up"}">${esc(NAME(id))}</span>`).join("")}</td></tr>`).join("") + "</tbody></table></div>";
+  document.querySelectorAll("#members [data-star]").forEach(el => el.onclick = e => { e.stopPropagation(); toggleWatch(el.dataset.star); showSector(name); });
+  document.querySelectorAll("#members tbody tr").forEach(tr => tr.onclick = () => showMember(tr.dataset.code, g));
+  $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+async function showMember(code, g) {
+  const m = stocks.find(x => x.code === code); if (!m) return;
+  const i = {code, name: m.name, industry: m.industry, m};
+  $("#cTitle").textContent = `${code} ${m.name}　${g.name} 成員`;
+  $("#cKv").innerHTML = `<span><a href="#" id="backSector">← 回到 ${esc(g.name)} 類股指數</a></span>` +
+    [["收盤", m.close], ["今日", cell(m.chg, "pct0") + "%"], ["20日", cell(m.ret_1m, "pct0") + "%"], ["RS", cell(m.rs, "pct0")]]
+      .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("") +
+    ` <a href="https://tw.tradingview.com/chart/?symbol=${m.market === "TWO" ? "TPEX" : "TWSE"}%3A${encodeURIComponent(code)}" target="_blank" rel="noopener">TradingView ↗</a>`;
+  $("#backSector").onclick = e => { e.preventDefault(); showSector(g.name); };
+  const resp = await fetchChart(code);
+  await drawCandles(i, [], resp);
+}
+
 // ---- 族群統計: 目前入選股依產業計數，點一下只看該產業 ----
 function renderSectors() {
   const base = rows.filter(x => filter === "ALL" || x.status === filter);
@@ -751,6 +911,7 @@ $("#preset").onclick = () => { store.del(S.id === "qm" ? "bo_params" : "bo_param
 $("#q").oninput = render;
 $("#okOnly").onchange = render;
 $("#csv").onclick = () => {
+  if (S.sectorView) return exportSectors();
   const r = visible(), cols = allCols();
   const val = (x, k, f) => k === "star" ? (WATCH[x.code] ? "★" : "") : k === "status" ? (S.statuses[x.status] || x.status) : f === "yi" ? (x[k] / 1e8).toFixed(2) :
     (f === "pct" || f === "pct0") && typeof x[k] === "number" ? (x[k] * 100).toFixed(2) : x[k];
@@ -764,7 +925,7 @@ $("#csv").onclick = () => {
 // ======================================================================
 // K 線圖
 // ======================================================================
-let chart, candle, volS, maS = {}, priceLines = [];
+let chart, candle, volS, maS = {}, priceLines = [], sChart = null;
 function chartTheme() {
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue("--muted").trim(), line = css.getPropertyValue("--line").trim();
@@ -786,7 +947,7 @@ async function showChart(code) {
   selected = code; render();
   const i = rows.find(r => r.code === code) || near.find(r => r.code === code);
   if (!i) return;
-  const resp = isLatest ? await fetch(`data/charts/${code}.json`, {cache: "no-cache"}) : {ok: false};
+  const resp = await fetchChart(code);
   $("#chartCard").style.display = "block";
   $("#cTitle").textContent = `${i.code} ${i.name}　${i.industry || ""}`;
   const st = i.status === "NEAR" ? `接近（卡在${i.miss.label || i.miss.stage}）` : (S.statuses[i.status] || i.status);
@@ -799,8 +960,14 @@ async function showChart(code) {
   $("#cKv").innerHTML = kv.map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("") +
     ` <a href="https://tw.tradingview.com/chart/?symbol=${i.m?.market === "TWO" ? "TPEX" : "TWSE"}%3A${encodeURIComponent(i.code)}" target="_blank" rel="noopener">TradingView ↗</a>`;
   const lines = [...S.lines(i.m), ["停損", i.stop, S.dir === "down" ? "#22915a" : "#d93838"]].filter(l => l[1] != null);
+  $("#members").innerHTML = "";
+  await drawCandles(i, lines, resp);
+}
+async function drawCandles(i, lines, resp) {
+  if (sChart) { sChart.remove(); sChart = null; }
+  $("#maLegend").style.display = "";
   $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
-  if (!resp.ok) { chart = null; maS = {}; showTradingView(i); return; }
+  if (!resp.ok) { if (chart) { chart.remove(); } chart = null; maS = {}; chartMissing(i); return; }
   const j = await resp.json();
   if (!chart) { $("#chart").innerHTML = ""; initChart(); }
   candle.setData(j.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
@@ -812,40 +979,28 @@ async function showChart(code) {
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 
-// 沒有預存 K 線圖時，改嵌入 TradingView 的圖 (看不到盤整高點/停損線)
-let tvLoading = null;
-function loadTV() {
-  if (window.TradingView) return Promise.resolve();
-  return tvLoading ||= new Promise((ok, fail) => {
-    const sc = document.createElement("script");
-    sc.src = "https://s3.tradingview.com/tv.js"; sc.onload = ok; sc.onerror = fail;
-    document.head.appendChild(sc);
-  });
-}
-async function showTradingView(i) {
-  const ex = (i.m?.market === "TWO") ? "TPEX" : "TWSE";
-  $("#lineLegend").innerHTML = `<span>（TradingView 圖，未標盤整高點與停損線）</span>`;
-  $("#chart").innerHTML = '<div id="tvc" style="height:100%"></div>';
-  try {
-    await loadTV();
-    new TradingView.widget({
-      container_id: "tvc", autosize: true, symbol: `${ex}:${i.code}`, interval: "D", timezone: "Asia/Taipei",
-      theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light", style: "1", locale: "zh_TW",
-      hide_side_toolbar: true, allow_symbol_change: true, withdateranges: true, range: "6M",
-      studies: ["MASimple@tv-basicstudies", "Volume@tv-basicstudies"],
-    });
-  } catch {
-    $("#chart").innerHTML = '<div class="empty">TradingView 圖載入失敗，請點上方 TradingView 連結。</div>';
+// ---- 個股 K 線圖: 全部個股的圖放在 repo 的 charts 分支 (每天覆蓋)，從 raw.githubusercontent.com 讀 ----
+const REPO = (() => {
+  const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "memorysh";
+  const repo = location.pathname.split("/").filter(Boolean)[0] || "tw-breakout";
+  return {owner, repo};
+})();
+async function fetchChart(code) {
+  if (!isLatest) return {ok: false};                       // 圖只有最新一天
+  const urls = [`https://raw.githubusercontent.com/${REPO.owner}/${REPO.repo}/charts/${code}.json`, `data/charts/${code}.json`];
+  for (const u of urls) {
+    try { const r = await fetch(u); if (r.ok) return r; } catch {}
   }
-  $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+  return {ok: false};
+}
+function chartMissing(i) {
+  const ex = i.m?.market === "TWO" ? "TPEX" : "TWSE";
+  $("#chart").innerHTML = `<div class="empty">${isLatest ? "這檔目前沒有 K 線圖資料（重新掃描後會產生全部個股的圖）。" : "歷史日期沒有 K 線圖，只有最新一天有。"}
+    <br><a href="https://tw.tradingview.com/chart/?symbol=${ex}%3A${encodeURIComponent(i.code)}" target="_blank" rel="noopener">到 TradingView 看 ${esc(i.code)} ↗</a></div>`;
 }
 
 // 「重新掃描」連到本 repo 的 Actions 頁 (由 <帳號>.github.io/<repo>/ 推得)
-(() => {
-  const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "memorysh";
-  const repo = location.pathname.split("/").filter(Boolean)[0] || "tw-breakout";
-  $("#rerun").href = `https://github.com/${owner}/${repo}/actions/workflows/scan.yml`;
-})();
+$("#rerun").href = `https://github.com/${REPO.owner}/${REPO.repo}/actions/workflows/scan.yml`;
 // ---- 白底 / 黑底切換 (記在這台裝置) ----
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
@@ -853,7 +1008,7 @@ function applyTheme(t) {
   $("#themeLbl").textContent = t === "dark" ? "白底" : "黑底";
   $("#themeBtn").title = t === "dark" ? "切換成白底" : "切換成黑底";
   if (chart) chart.applyOptions(chartTheme());
-  else if ($("#tvc") && selected) showChart(selected);          // TradingView 圖要重畫才會換色
+  if (sChart) sChart.applyOptions(chartTheme());
 }
 $("#themeBtn").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 applyTheme(document.documentElement.dataset.theme || "light");
