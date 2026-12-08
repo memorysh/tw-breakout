@@ -6,11 +6,20 @@
 <meta name="color-scheme" content="light dark">
 <title>台股起漲／起跌掃描</title>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+try {
+  const t = localStorage.getItem("bo_theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.theme = t;
+} catch { document.documentElement.dataset.theme = "light"; }
+</script>
 <style>
 :root{--bg:#f6f7f6;--card:#fff;--ink:#1f2422;--muted:#5d6562;--line:#dfe3e1;--accent:#2563d9;
   --up:#d93838;--down:#22915a;--trig:#fdecec;--watch:#eef4ff}
-@media(prefers-color-scheme:dark){:root{--bg:#141716;--card:#1d2120;--ink:#e9eeeb;--muted:#a5ada9;--line:#353b38;
-  --accent:#74a7ff;--trig:#3a2222;--watch:#1f2b40}}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{--bg:#141716;--card:#1d2120;--ink:#e9eeeb;--muted:#a5ada9;--line:#353b38;
+  --accent:#74a7ff;--trig:#3a2222;--watch:#1f2b40;color-scheme:dark}
+.themebtn{align-self:center;display:inline-flex;align-items:center;gap:6px;border-radius:20px;padding:6px 12px;font-size:13px;white-space:nowrap}
+.themebtn .sw{width:14px;height:14px;border-radius:50%;border:1px solid var(--muted);background:linear-gradient(90deg,#fff 50%,#141716 50%)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif}
 header{padding:18px 20px 6px;display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
@@ -99,6 +108,7 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
 </head>
 <body>
 <header>
+  <button id="themeBtn" class="themebtn" title="切換白底／黑底"><span class="sw"></span><span id="themeLbl"></span></button>
   <div class="t">
     <h1>台股起漲／起跌掃描</h1>
     <div class="sub">卡馬吉突破與 10 種起漲／起跌選股法。每個交易日 18:30 後自動更新，改條件即時重新篩選。</div>
@@ -755,15 +765,15 @@ $("#csv").onclick = () => {
 // K 線圖
 // ======================================================================
 let chart, candle, volS, maS = {}, priceLines = [];
-function initChart() {
+function chartTheme() {
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue("--muted").trim(), line = css.getPropertyValue("--line").trim();
-  chart = LightweightCharts.createChart($("#chart"), {
-    autoSize: true,
-    layout: {background: {color: "transparent"}, textColor: ink, fontFamily: "inherit"},
+  return {layout: {background: {color: "transparent"}, textColor: ink, fontFamily: "inherit"},
     grid: {vertLines: {color: line}, horzLines: {color: line}},
-    rightPriceScale: {borderColor: line}, timeScale: {borderColor: line}, crosshair: {mode: 0},
-  });
+    rightPriceScale: {borderColor: line}, timeScale: {borderColor: line}};
+}
+function initChart() {
+  chart = LightweightCharts.createChart($("#chart"), {autoSize: true, crosshair: {mode: 0}, ...chartTheme()});
   candle = chart.addCandlestickSeries({upColor: "#d93838", downColor: "#22915a", borderVisible: false,
     wickUpColor: "#d93838", wickDownColor: "#22915a"});
   volS = chart.addHistogramSeries({priceScaleId: "vol", priceFormat: {type: "volume"}});
@@ -820,7 +830,7 @@ async function showTradingView(i) {
     await loadTV();
     new TradingView.widget({
       container_id: "tvc", autosize: true, symbol: `${ex}:${i.code}`, interval: "D", timezone: "Asia/Taipei",
-      theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light", style: "1", locale: "zh_TW",
+      theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light", style: "1", locale: "zh_TW",
       hide_side_toolbar: true, allow_symbol_change: true, withdateranges: true, range: "6M",
       studies: ["MASimple@tv-basicstudies", "Volume@tv-basicstudies"],
     });
@@ -836,6 +846,17 @@ async function showTradingView(i) {
   const repo = location.pathname.split("/").filter(Boolean)[0] || "tw-breakout";
   $("#rerun").href = `https://github.com/${owner}/${repo}/actions/workflows/scan.yml`;
 })();
+// ---- 白底 / 黑底切換 (記在這台裝置) ----
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  store.set("bo_theme", t);
+  $("#themeLbl").textContent = t === "dark" ? "白底" : "黑底";
+  $("#themeBtn").title = t === "dark" ? "切換成白底" : "切換成黑底";
+  if (chart) chart.applyOptions(chartTheme());
+  else if ($("#tvc") && selected) showChart(selected);          // TradingView 圖要重畫才會換色
+}
+$("#themeBtn").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+applyTheme(document.documentElement.dataset.theme || "light");
 init();
 </script>
 </body>
