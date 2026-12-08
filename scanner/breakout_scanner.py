@@ -68,6 +68,12 @@ class Params:
 COMMON_STOCK = re.compile(r"^[1-9]\d{3}$")   # 4 位數、非 0 開頭 → 排除 ETF / 權證 / 特別股
 
 
+GENERIC_INDUSTRY = {"電子工業", "其他", "化學生技醫療", "創新板股票", "創新版股票", "所有證券", "大盤"}
+INDUSTRY_ALIAS = {"其他電子類": "其他電子業", "數位雲端類": "數位雲端", "電子通路類": "電子通路業",
+                  "創新版股票": "創新板股票", "金融業": "金融保險", "生技醫療類": "生技醫療業",
+                  "電子零組件": "電子零組件業", "電腦及週邊設備": "電腦及週邊設備業"}
+
+
 def get_universe() -> pd.DataFrame:
     """回傳 columns: code, name, market('TW'/'TWO'), industry"""
     try:
@@ -81,7 +87,10 @@ def get_universe() -> pd.DataFrame:
         df = df[df["stock_id"].str.match(COMMON_STOCK)]
         df = df[df["type"].isin(["twse", "tpex"])]
         df = df[~df["industry_category"].str.contains("ETF|ETN|指數|存託憑證|受益證券", na=False)]
+        # 同一檔常有多個產業別 (例如 半導體業 + 電子工業)：優先留具體的，籠統的排最後
+        df = df.assign(_generic=df["industry_category"].isin(GENERIC_INDUSTRY)).sort_values("_generic")
         df = df.drop_duplicates("stock_id")
+        df["industry_category"] = df["industry_category"].replace(INDUSTRY_ALIAS)
         return pd.DataFrame({
             "code": df["stock_id"],
             "name": df["stock_name"],
