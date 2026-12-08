@@ -37,16 +37,34 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          CHART_DIR: ${{ runner.temp }}/charts
         run: python scanner/build_site.py
 
       - name: Commit results
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data
+          git add -A docs/data
           if git diff --cached --quiet; then
             echo "沒有新結果"
           else
             git commit -m "scan $(TZ=Asia/Taipei date +%F)"
             git push
           fi
+
+      # 全部個股的 K 線圖推到獨立的 charts 分支: 每次整個覆蓋、不留歷史，main 分支不會越來越大。
+      # 網頁從 https://raw.githubusercontent.com/<帳號>/<repo>/charts/<代號>.json 讀取。
+      - name: Publish charts branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          D="${{ runner.temp }}/charts"
+          if [ ! -f "$D/_meta.json" ]; then echo "今天沒有產生 K 線圖 (非交易日)"; exit 0; fi
+          cd "$D"
+          git init -q -b charts
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "charts $(TZ=Asia/Taipei date +%F)"
+          git push -f -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" charts
+          echo "已推送 $(ls | wc -l) 個檔案到 charts 分支"
