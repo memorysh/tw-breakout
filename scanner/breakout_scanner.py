@@ -159,15 +159,17 @@ def download_history(universe: pd.DataFrame, years: float = 3, chunk: int = 150,
         print(f"  下載 {i + 1}-{i + len(batch)} / {len(symbols)}", file=sys.stderr)
         if progress_cb:
             progress_cb(i, len(symbols))
-        # yfinance 的 period 沒有 3y，改用起始日期 (多抓 10 天緩衝)
-        start = (dt.date.today() - dt.timedelta(days=int(365 * years) + 10)).isoformat()
-        raw = yf.download(batch, start=start, group_by="ticker", auto_adjust=True,
+        # 注意: 用 start= 下載時 Yahoo 常常漏掉「今天」那根 K 棒 (12/9 實際發生)，
+        # 所以照舊用 period 下載 (沒有 3y，抓 5y 再裁成 years 年)
+        raw = yf.download(batch, period="5y", group_by="ticker", auto_adjust=True,
                           threads=True, progress=False)
+        start = pd.Timestamp(dt.date.today() - dt.timedelta(days=int(365 * years) + 10))
         for s in batch:
             try:
                 df = raw[s] if len(batch) > 1 else raw
                 df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
                 df = df[df["Volume"] > 0]
+                df = df[df.index >= start]
                 df = clean_ohlc(df)
                 if len(df) >= 130:
                     out[s.split(".")[0]] = df

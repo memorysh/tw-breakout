@@ -133,7 +133,15 @@ def main() -> int:
         print(f"::error::有效資料只有 {len(data)} 檔 (< {MIN_VALID})，可能被 Yahoo 限流，保留舊結果", flush=True)
         return 1
 
-    last_bar = max(df.index[-1] for df in data.values()).date()
+    # 資料日 = 「最多股票」的最後一根 K 棒日期 (不能用 max：少數幾檔先有新K棒會讓整份被誤標成新日期)
+    from collections import Counter
+    ends = Counter(df.index[-1].date() for df in data.values())
+    newest = max(ends)
+    last_bar, n_last = ends.most_common(1)[0]
+    if newest != last_bar:
+        print(f"::warning::只有 {ends[newest]} 檔有 {newest} 的K棒，多數 ({n_last} 檔) 停在 {last_bar}，以 {last_bar} 為資料日", flush=True)
+    # 只保留最後一根到資料日的股票，避免同一份結果混到不同日期
+    data = {c: (df[df.index.date <= last_bar] if df.index[-1].date() > last_bar else df) for c, df in data.items()}
     if last_bar != now.date() and os.getenv("FORCE") != "1":
         print(f"最新K棒是 {last_bar}，今天 {now.date()} 非交易日或資料未更新，略過。", flush=True)
         return 0
