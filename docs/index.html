@@ -979,6 +979,14 @@ async function drawCandles(i, lines, resp) {
   for (const k in maS) maS[k].setData(j.ma[k].map(([time, value]) => ({time, value})));
   priceLines.forEach(p => candle.removePriceLine(p));
   priceLines = lines.map(([title, price, color]) => candle.createPriceLine({price, color, lineStyle: 2, lineWidth: 1, title}));
+  const sigDate = current?.date;
+  const bars = j.bars.map(b => b[0]);
+  if (!isLatest && sigDate && bars.includes(sigDate)) {
+    candle.setMarkers([{time: sigDate, position: "aboveBar", color: "#e0a100", shape: "arrowDown", text: "訊號日 " + sigDate.slice(5)}]);
+    const k = bars.indexOf(sigDate), c0 = j.bars[k][4], cN = j.bars.at(-1)[4];
+    const after = bars.length - 1 - k;
+    $("#lineLegend").innerHTML += ` <span style="color:#e0a100">▼ 訊號日 ${sigDate}（之後 ${after} 個交易日 <b class="${cN >= c0 ? "pos" : "neg"}">${cN >= c0 ? "+" : ""}${((cN / c0 - 1) * 100).toFixed(1)}%</b>）</span>`;
+  } else candle.setMarkers([]);
   chart.timeScale().fitContent();
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
@@ -990,8 +998,9 @@ const REPO = (() => {
   return {owner, repo};
 })();
 async function fetchChart(code) {
-  if (!isLatest) return {ok: false};                       // 圖只有最新一天
-  const urls = [`https://raw.githubusercontent.com/${REPO.owner}/${REPO.repo}/charts/${code}.json`, `data/charts/${code}.json`];
+  // 圖每天覆蓋成最新的，但包含過去約 140 個交易日，所以看舊日期的訊號也用同一份，並在圖上標出訊號日
+  const urls = [`https://raw.githubusercontent.com/${REPO.owner}/${REPO.repo}/charts/${code}.json`];
+  if (isLatest) urls.push(`data/charts/${code}.json`);
   for (const u of urls) {
     try { const r = await fetch(u); if (r.ok) return r; } catch {}
   }
@@ -999,7 +1008,7 @@ async function fetchChart(code) {
 }
 function chartMissing(i) {
   const ex = i.m?.market === "TWO" ? "TPEX" : "TWSE";
-  $("#chart").innerHTML = `<div class="empty">${isLatest ? "這檔目前沒有 K 線圖資料（重新掃描後會產生全部個股的圖）。" : "歷史日期沒有 K 線圖，只有最新一天有。"}
+  $("#chart").innerHTML = `<div class="empty">${isLatest ? "這檔目前沒有 K 線圖資料（重新掃描後會產生全部個股的圖）。" : "這檔現在沒有 K 線圖（可能已不在可篩選範圍：成交值或股價太低）。"}
     <br><a href="https://tw.tradingview.com/chart/?symbol=${ex}%3A${encodeURIComponent(i.code)}" target="_blank" rel="noopener">到 TradingView 看 ${esc(i.code)} ↗</a></div>`;
 }
 
