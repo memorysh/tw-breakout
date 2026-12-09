@@ -173,6 +173,7 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
     <div id="chart"></div>
     <div class="legend"><span id="maLegend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span></span>
       <span id="lineLegend"></span></div>
+    <div class="legend" id="sigLegend"></div>
     <div id="members"></div>
   </div>
 </main>
@@ -775,7 +776,7 @@ function showSector(name) {
   $("#cKv").innerHTML = [["狀態", S.statuses[g.status]], ["20日", cell(g.ret20, "pct0") + "%"], ["60日", cell(g.ret60, "pct0") + "%"],
     ["離月線", cell(g.d_ma20, "pct0") + "%"], ["離季線", cell(g.d_ma60, "pct0") + "%"], ["站上50日線", ((g.breadth50 ?? 0) * 100).toFixed(0) + "%"]]
     .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
-  $("#maLegend").style.display = "none";
+  $("#maLegend").style.display = "none"; $("#sigLegend").innerHTML = "";
   $("#lineLegend").innerHTML = '<span style="color:#2563d9">━ 類股指數</span><span style="color:#f0a020">━ 20日線</span><span style="color:#7b61ff">━ 60日線</span>';
   // 圖
   if (chart) { chart.remove(); chart = null; maS = {}; }
@@ -893,6 +894,30 @@ async function loadDay(file) {
     near = []; $("#funnel").textContent = ""; render(); return;
   }
   compute();
+  replayCheck(j);
+}
+// 回放引擎 (Python) 算出的「今天訊號」和網頁用預設參數算的是否一致 —— 一致才代表圖上標的歷史訊號可信
+function replayCheck(j) {
+  const rt = j.replay_today, info = j.replay;
+  if (!rt || !info || !stocks.length || !("chg" in stocks[0])) return;
+  if (!info.ok) { $("#meta").textContent += "・回放失敗"; return; }
+  const diffs = [];
+  for (const [id, codes] of Object.entries(rt)) {
+    const s = SBYID[id]; if (!s) continue;
+    const ps = {...defaultsFor(s)};
+    if (id === "tw_down") ps.sell_days = 1e9;           // 回放沒有歷史籌碼，比對時不算投信連賣
+    const page = new Set(stocks.filter(m => s.checks(m, ps).every(c => c.ok)).map(m => m.code));
+    const py = new Set(codes);
+    const onlyPy = [...py].filter(c => !page.has(c)), onlyPage = [...page].filter(c => !py.has(c));
+    if (onlyPy.length || onlyPage.length) diffs.push({id, onlyPy, onlyPage});
+  }
+  const n = diffs.reduce((a, d) => a + d.onlyPy.length + d.onlyPage.length, 0);
+  const el = document.createElement("span");
+  el.textContent = `・回放 ${info.from ? info.from.slice(0, 7) + " 起 " : ""}${info.signals} 筆訊號・比對${n ? `差 ${n} 檔 ⚠` : "一致 ✓"}`;
+  el.title = n ? diffs.map(d => `${NAME(d.id)}：只在回放 ${d.onlyPy.join(",") || "—"}；只在網頁 ${d.onlyPage.join(",") || "—"}`).join("\n")
+    : "回放引擎算出的今天訊號，和網頁用預設參數算的完全相同";
+  $("#meta").appendChild(el);
+  if (n) console.warn("replay diff", diffs);
 }
 async function init() {
   ["acct", "risk"].forEach(id => { $("#" + id).value = store.get("bo_" + id, $("#" + id).value);
@@ -970,6 +995,7 @@ async function showChart(code) {
 async function drawCandles(i, lines, resp) {
   if (sChart) { sChart.remove(); sChart = null; }
   $("#maLegend").style.display = "";
+  $("#sigLegend").innerHTML = "";
   $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
   if (!resp.ok) { if (chart) { chart.remove(); } chart = null; maS = {}; chartMissing(i); return; }
   const j = await resp.json();
@@ -981,15 +1007,73 @@ async function drawCandles(i, lines, resp) {
   priceLines = lines.map(([title, price, color]) => candle.createPriceLine({price, color, lineStyle: 2, lineWidth: 1, title}));
   const sigDate = current?.date;
   const bars = j.bars.map(b => b[0]);
-  if (!isLatest && sigDate && bars.includes(sigDate)) {
-    candle.setMarkers([{time: sigDate, position: "aboveBar", color: "#e0a100", shape: "arrowDown", text: "訊號日 " + sigDate.slice(5)}]);
+  const pastSig = !isLatest && sigDate && bars.includes(sigDate);
+  candle.setMarkers(sigMarkers(j, pastSig ? sigDate : null));
+  if (pastSig) {
     const k = bars.indexOf(sigDate), c0 = j.bars[k][4], cN = j.bars.at(-1)[4];
     const after = bars.length - 1 - k;
     $("#lineLegend").innerHTML += ` <span style="color:#e0a100">▼ 訊號日 ${sigDate}（之後 ${after} 個交易日 <b class="${cN >= c0 ? "pos" : "neg"}">${cN >= c0 ? "+" : ""}${((cN / c0 - 1) * 100).toFixed(1)}%</b>）</span>`;
-  } else candle.setMarkers([]);
+  }
+  $("#sigLegend").innerHTML = sigLegend(j);
   chart.timeScale().fitContent();
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
+
+// ---- 歷史回放: 圖上標出過去出現過的策略訊號 (後端用「預設參數」逐日重算，5 個交易日內重複只標第一次) ----
+const SIG_SHORT = {qm: "卡", minervini: "M", wein_up: "W↑", pocket: "口", burst: "爆", squeeze: "擠", maconv: "糾",
+  wein_down: "W↓", min_fail: "破50", parabolic: "拋", tw_down: "跌"};
+const SIG_DIR = id => SBYID[id]?.dir || "up";
+function sigMode() { return store.get("bo_sigmode", "all"); }
+function sigList(j) {
+  const mode = sigMode();
+  if (mode === "off") return [];
+  return (j.sig || []).filter(([, id]) => mode === "all" || S.view || id === S.id);
+}
+function sigMarkers(j, pastDate) {
+  const by = {};
+  for (const [d, id] of sigList(j)) {
+    const dir = SIG_DIR(id);
+    const k = d + "|" + dir;
+    (by[k] ||= {d, dir, ids: []}).ids.push(id);
+  }
+  const ms = Object.values(by).map(({d, dir, ids}) => {
+    const mine = ids.includes(S.id);
+    return {time: d, position: dir === "up" ? "belowBar" : "aboveBar", shape: dir === "up" ? "arrowUp" : "arrowDown",
+      color: mine ? "#e0a100" : dir === "up" ? "#d93838" : "#22915a", text: ids.map(id => SIG_SHORT[id] || id).join(" ")};
+  });
+  if (pastDate) {
+    const m = ms.find(x => x.time === pastDate && x.position === "aboveBar");
+    if (m) m.text = "訊號日 " + m.text;
+    else ms.push({time: pastDate, position: "aboveBar", color: "#e0a100", shape: "arrowDown", text: "訊號日 " + pastDate.slice(5)});
+  }
+  return ms.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+}
+function sigLegend(j) {
+  const mode = sigMode();
+  const sel = `<select id="sigMode" title="K 線圖上的歷史訊號標記">${[["all", "標記：全部策略"], ["cur", "標記：只看本策略"], ["off", "標記：關"]]
+    .map(([v, t]) => `<option value="${v}"${v === mode ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+  if (!j.sig) return sel + ` <span class="sub">（這份圖還沒有回放資料，重新掃描後會出現）</span>`;
+  const list = sigList(j), close = j.bars.at(-1)[4], idx = Object.fromEntries(j.bars.map((b, k) => [b[0], k]));
+  const grp = [];
+  for (const [d, id] of list) {
+    const dir = SIG_DIR(id), g = grp.at(-1);
+    if (g && g.d === d && g.dir === dir) g.ids.push(id); else grp.push({d, dir, ids: [id]});
+  }
+  const items = grp.slice(-8).reverse().map(({d, dir, ids}) => {
+    const k = idx[d], c0 = k != null ? j.bars[k][4] : null;
+    const r = c0 && k < j.bars.length - 1 ? close / c0 - 1 : null;
+    const good = r == null ? "" : (dir === "up" ? r >= 0 : r <= 0) ? "pos" : "neg";
+    return `<span title="${esc(ids.map(NAME).join("、"))}：${d} 收盤 ${c0 ?? "—"} → 最新 ${close}">${d.slice(5)} ${esc(ids.map(id => SIG_SHORT[id] || id).join(" "))}` +
+      (r == null ? (k === j.bars.length - 1 ? " <b>今天</b>" : "") : ` <b class="${good}">${r >= 0 ? "+" : ""}${(r * 100).toFixed(1)}%</b>`) + `</span>`;
+  });
+  return sel + (items.length ? ` <span class="sub">近期訊號（至今漲跌）：</span>` + items.join("　") : ` <span class="sub">圖上期間沒有${mode === "cur" ? "本策略的" : ""}訊號</span>`) +
+    ` <span class="sub" title="${Object.entries(SIG_SHORT).map(([k, v]) => v + "=" + NAME(k)).join("、")}">ⓘ 代號</span>`;
+}
+document.addEventListener("change", e => {
+  if (e.target.id !== "sigMode") return;
+  store.set("bo_sigmode", e.target.value);
+  if (selected) { const r = rows.find(x => x.code === selected) || near.find(x => x.code === selected); if (r) showChart(selected); }
+});
 
 // ---- 個股 K 線圖: 全部個股的圖放在 repo 的 charts 分支 (每天覆蓋)，從 raw.githubusercontent.com 讀 ----
 const REPO = (() => {
