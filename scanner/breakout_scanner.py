@@ -148,7 +148,7 @@ def clean_ohlc(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def download_history(universe: pd.DataFrame, period: str = "2y", chunk: int = 150,
+def download_history(universe: pd.DataFrame, years: float = 3, chunk: int = 150,
                      progress_cb=None) -> dict[str, pd.DataFrame]:
     import yfinance as yf
 
@@ -159,7 +159,9 @@ def download_history(universe: pd.DataFrame, period: str = "2y", chunk: int = 15
         print(f"  下載 {i + 1}-{i + len(batch)} / {len(symbols)}", file=sys.stderr)
         if progress_cb:
             progress_cb(i, len(symbols))
-        raw = yf.download(batch, period=period, group_by="ticker", auto_adjust=True,
+        # yfinance 的 period 沒有 3y，改用起始日期 (多抓 10 天緩衝)
+        start = (dt.date.today() - dt.timedelta(days=int(365 * years) + 10)).isoformat()
+        raw = yf.download(batch, start=start, group_by="ticker", auto_adjust=True,
                           threads=True, progress=False)
         for s in batch:
             try:

@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import breakout_scanner as bs  # noqa: E402
 import tw_data  # noqa: E402
 import sectors  # noqa: E402
+import replay  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -49,7 +50,11 @@ def load_params() -> tuple[bs.Params, dict]:
     return p, cfg
 
 
-def chart_json(df: pd.DataFrame) -> dict:
+SIG_SHORT = {"qm": "卡", "minervini": "M", "wein_up": "W↑", "pocket": "口", "burst": "爆", "squeeze": "擠",
+             "maconv": "糾", "wein_down": "W↓", "min_fail": "破50", "parabolic": "拋", "tw_down": "跌"}
+
+
+def chart_json(df: pd.DataFrame, sig: list | None = None) -> dict:
     d = df.copy()
     for n in (10, 20, 50):
         d[f"ma{n}"] = d["Close"].rolling(n).mean()
@@ -60,6 +65,8 @@ def chart_json(df: pd.DataFrame) -> dict:
         "bars": [[t[k], r2(r.Open), r2(r.High), r2(r.Low), r2(r.Close), int(r.Volume)]
                  for k, r in enumerate(d.itertuples())],
         "ma": {f"ma{n}": [[t[k], r2(x)] for k, x in enumerate(d[f"ma{n}"]) if pd.notna(x)] for n in (10, 20, 50)},
+        # 歷史回放: 圖上範圍內出現過的策略訊號 [日期, 策略, 狀態]
+        "sig": [[x[0].strftime("%Y-%m-%d"), x[1], x[2]] for x in (sig or []) if x[0] >= d.index[0]],
     }
 
 
@@ -185,6 +192,23 @@ def main() -> int:
     cols = list(stocks[0].keys()) if stocks else []
     print(f"  網頁可篩選股票 {len(stocks)} 檔", flush=True)
 
+    # --- 歷史回放: 用預設參數把每天的策略訊號重算一遍 (best-effort，失敗不影響掃描) ---
+    rp = {"signals": {}, "today": {}}
+    replay_info = {"ok": False}
+    if os.getenv("SKIP_REPLAY") != "1":
+        try:
+            t0 = dt.datetime.now()
+            rp = replay.replay_all(data, asdict(p))
+            n = sum(len(v) for v in rp["signals"].values())
+            first = min((x[0] for v in rp["signals"].values() for x in v), default=None)
+            replay_info = {"ok": True, "signals": n, "stocks": len(rp["signals"]),
+                           "from": first.strftime("%Y-%m-%d") if first is not None else None,
+                           "dedup_days": replay.DEDUP_DAYS, "seconds": round((dt.datetime.now() - t0).total_seconds())}
+            print(f"  歷史回放 {n} 筆訊號 ({replay_info['seconds']} 秒)", flush=True)
+        except Exception as e:  # noqa: BLE001
+            replay_info = {"ok": False, "error": str(e)[:200]}
+            print(f"::warning::歷史回放失敗: {e}", flush=True)
+
     day = last_bar.strftime("%Y%m%d")
     payload = {
         "date": last_bar.isoformat(),
@@ -199,6 +223,8 @@ def main() -> int:
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
         "rows": rows,
+        "replay": replay_info,
+        "replay_today": rp.get("today", {}),
         "stock_cols": cols,
         "stocks": [[m[c] for c in cols] for m in stocks],
     }
@@ -212,10 +238,21 @@ def main() -> int:
     shutil.rmtree(CHART_DIR, ignore_errors=True)
     os.makedirs(CHART_DIR, exist_ok=True)
     chart_codes = {m["code"] for m in stocks} | {r["code"] for r in rows}
+    # 今天成立的訊號一定標在圖上 (去重會把「連續好幾天都成立」的後面幾天拿掉)
+    last_ts = pd.Timestamp(last_bar)
+    for sid, codes in rp.get("today", {}).items():
+        for c in codes:
+            lst = rp["signals"].setdefault(c, [])
+            if not any(x[0] == last_ts and x[1] == sid for x in lst):
+                lst.append((last_ts, sid, "CONT"))      # CONT = 延續中的訊號 (前幾天已出現過)
     for code in chart_codes:
-        write_json(os.path.join(CHART_DIR, f"{code}.json"), chart_json(data[code]))
+        write_json(os.path.join(CHART_DIR, f"{code}.json"), chart_json(data[code], rp["signals"].get(code)))
     write_json(os.path.join(CHART_DIR, "_meta.json"), {"date": last_bar.isoformat(), "count": len(chart_codes)})
     print(f"  K線圖 {len(chart_codes)} 檔 → {CHART_DIR}", flush=True)
+    if rp["signals"]:   # 完整訊號清單 (3 年) 給之後的成效統計用
+        write_json(os.path.join(CHART_DIR, "_signals.json"), {
+            "date": last_bar.isoformat(), "dedup_days": replay.DEDUP_DAYS, "defaults": replay.DEFAULTS,
+            "signals": {c: [[x[0].strftime("%Y-%m-%d"), x[1], x[2]] for x in v if x[2] != "CONT"] for c, v in rp["signals"].items()}})
 
     # 歷史清單 + 清除過舊
     hdir = os.path.join(DATA, "history")
