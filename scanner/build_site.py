@@ -28,6 +28,7 @@ import breakout_scanner as bs  # noqa: E402
 import tw_data  # noqa: E402
 import sectors  # noqa: E402
 import replay  # noqa: E402
+import notify  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -290,7 +291,15 @@ def main() -> int:
 
     t = sum(r["status"] == "TRIGGERED" for r in rows)
     print(f"完成 {last_bar}: 突破 {t} 檔、觀察 {len(rows) - t} 檔", flush=True)
-    bs.notify_telegram(res, day)
+    # 手機推播: 今天各策略訊號 + 進場/停損/張數 (Telegram)
+    try:
+        ncfg = {**cfg.get("notify", {}), "vol_mult": p.vol_mult}
+        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg)
+        if os.getenv("NOTIFY_PREVIEW"):
+            print(msg)
+        notify.send(msg)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::推播訊息產生失敗: {e}", flush=True)
     return 0
 
 
