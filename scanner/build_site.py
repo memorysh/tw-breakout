@@ -143,6 +143,14 @@ def main() -> int:
         print(f"::warning::只有 {ends[newest]} 檔有 {newest} 的K棒，多數 ({n_last} 檔) 停在 {last_bar}，以 {last_bar} 為資料日", flush=True)
     # 只保留最後一根到資料日的股票，避免同一份結果混到不同日期
     data = {c: (df[df.index.date <= last_bar] if df.index[-1].date() > last_bar else df) for c, df in data.items()}
+    # 防呆: Yahoo 半夜常常暫時拿掉最新一天的K棒 (12/10、12/12 凌晨手動重掃都發生)，
+    # 抓到的資料比網站上已有的還舊時，不覆蓋任何東西 (FORCE 也一樣)
+    hdir0 = os.path.join(DATA, "history")
+    have = sorted(f[:8] for f in os.listdir(hdir0) if f[:8].isdigit()) if os.path.isdir(hdir0) else []
+    if have and last_bar.strftime("%Y%m%d") < have[-1] and os.getenv("ALLOW_OLDER") != "1":
+        print(f"::warning::這次抓到的資料只到 {last_bar}，比網站上已有的 {have[-1]} 還舊 (Yahoo 暫時缺資料)，"
+              f"不覆蓋，請晚點再重新掃描。", flush=True)
+        return 0
     if last_bar != now.date() and os.getenv("FORCE") != "1":
         print(f"最新K棒是 {last_bar}，今天 {now.date()} 非交易日或資料未更新，略過。", flush=True)
         return 0
