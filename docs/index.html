@@ -1066,7 +1066,7 @@ function sigLegend(j) {
     return `<span title="${esc(ids.map(NAME).join("、"))}：${d} 收盤 ${c0 ?? "—"} → 最新 ${close}">${d.slice(5)} ${esc(ids.map(id => SIG_SHORT[id] || id).join(" "))}` +
       (r == null ? (k === j.bars.length - 1 ? " <b>今天</b>" : "") : ` <b class="${good}">${r >= 0 ? "+" : ""}${(r * 100).toFixed(1)}%</b>`) + `</span>`;
   });
-  return sel + (items.length ? ` <span class="sub">近期訊號（至今漲跌）：</span>` + items.join("　") : ` <span class="sub">圖上期間沒有${mode === "cur" ? "本策略的" : ""}訊號</span>`) +
+  return sel + (items.length ? ` <span class="sub" title="回放用預設參數算；你在網頁上改過的參數不影響這裡">最近 ${items.length} 次訊號／共 ${grp.length} 次（預設參數，至今漲跌）：</span>` + items.join("　") : ` <span class="sub">圖上期間沒有${mode === "cur" ? "本策略的" : ""}訊號</span>`) +
     ` <span class="sub" title="${Object.entries(SIG_SHORT).map(([k, v]) => v + "=" + NAME(k)).join("、")}">ⓘ 代號</span>`;
 }
 document.addEventListener("change", e => {
